@@ -40,6 +40,23 @@ ship.arrays  # (TowedArray, BowArray, FlankArray, FlankArray)
 
 Mount a towed array before the flank panels so their footprint is checked against its tow point.
 
+## Tow cable
+
+By default a towed array's cable is one rigid link, so the first sensor swings about the tow point
+at the end of a straight cable. Give `cable_segment_length_m` to let the cable bend: it becomes a
+chain of equal links no longer than that, and each link follows the one ahead as the sensors do.
+
+```python
+TowedArray(num_sensors=64, cable_length_m=800.0, sensor_spacing_m=1.0, array_depth_m=-60.0,
+           cable_segment_length_m=10.0)
+```
+
+The difference shows after a turn and grows with the cable's length. A bending cable follows the
+platform round the turn, so the array comes onto the new course once it has been towed through
+it. A rigid cable swings the array round slowly instead, and a long one keeps it off the new
+course for many times longer. The cable is kinematic, with no drag or tension, and
+`TowedArray.cable_nodes` gives its current shape.
+
 ## Bow array shapes
 
 `BowArray` lays its sensors on a spherical dome (the default, above) or on a cylinder of vertical
