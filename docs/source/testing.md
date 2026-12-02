@@ -221,6 +221,8 @@ These run against the real Stone Soup platform and mounting classes.
 - array mounting, sensor layout, `mounting_offset` as the tow point, state capture and heading
   wrapping at ±π
 - platform and sensor path retrieval
+- the bending tow cable: link count and layout, depth, link lengths through a turn, following the
+  platform's track, and settling onto a new course sooner than a rigid cable
 - the towed array's forward axis and baffle gains
 - the removed `TowedArrayPlatform` and simulator `platform=` argument raising an error that names
   their replacement

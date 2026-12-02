@@ -1,5 +1,6 @@
 """Defines a towed array: a line of sensors trailing behind a platform on a tow cable."""
 
+import math
 from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Protocol, cast
@@ -157,6 +158,88 @@ class _TowedArrayFollowerModel(_FollowerModel):
         return StateVector(new_position)
 
 
+class _TowCable:
+    r"""A tow cable that bends: a chain of equal links from the tow point to the first sensor.
+
+    The cable of length :math:`L` is divided into :math:`n` links of length
+    :math:`\ell = L / n`. Nodes :math:`1, \dots, n-1` are the joints between links; node 0
+    is the tow point and the first sensor sits at the end of the last link. Each time the tow
+    point moves, every node in turn moves towards the new position of the node ahead of it and
+    stops one link short, in the horizontal plane:
+
+    .. math::
+
+        \mathbf{p}_k' = \mathbf{p}_{k-1}' - h\,
+        \frac{\mathbf{p}_{k-1}' - \mathbf{p}_k}{\lVert \mathbf{p}_{k-1}' - \mathbf{p}_k \rVert},
+        \qquad h = \sqrt{\ell^2 - \left(\frac{z_0 - z_a}{n}\right)^2},
+
+    where :math:`z_0` is the tow point's depth and :math:`z_a` the array's. This is the rule
+    :class:`_TowedArrayFollowerModel` applies to each sensor, so a cable of one link is the
+    rigid cable of that model.
+
+    Assumptions
+    -----------
+    - The motion is kinematic: there is no drag, tension, inertia or buoyancy.
+    - The cable runs straight in depth, so node :math:`k` is at depth
+      :math:`z_0 + (k/n)(z_a - z_0)`.
+    - Links do not stretch.
+
+    Nodes are held as one array and only their current positions are kept.
+
+    Parameters
+    ----------
+    cable_length_m : float
+        Length of the cable in metres.
+    num_links : int
+        Number of links, at least 2.
+    array_depth_m : float
+        Depth of the cable's far end, where the first sensor sits.
+
+    """
+
+    def __init__(self, cable_length_m: float, num_links: int, array_depth_m: float) -> None:
+        self.num_links = num_links
+        self.link_length_m = cable_length_m / num_links
+        self.array_depth_m = array_depth_m
+        self.nodes: FloatArray = np.zeros((num_links - 1, 3))
+
+    def _node_depths_and_reach(self, tow_depth_m: float) -> tuple[FloatArray, float]:
+        """Return each node's depth and the horizontal length of one link."""
+        fractions = np.arange(1, self.num_links) / self.num_links
+        depths = tow_depth_m + fractions * (self.array_depth_m - tow_depth_m)
+        drop = (self.array_depth_m - tow_depth_m) / self.num_links
+        reach = math.sqrt(max(self.link_length_m**2 - drop**2, 0.0))
+        return depths, reach
+
+    def lay_astern(self, tow_point: StateVector, astern_xy: FloatArray) -> None:
+        """Lay the cable out straight from ``tow_point`` along the unit vector ``astern_xy``."""
+        tow = np.asarray(tow_point, dtype=float).ravel()
+        depths, reach = self._node_depths_and_reach(tow[2])
+        steps = reach * np.arange(1, self.num_links)
+        self.nodes[:, :2] = tow[:2] + steps[:, np.newaxis] * np.asarray(astern_xy).ravel()
+        self.nodes[:, 2] = depths
+
+    def follow(self, tow_point: StateVector) -> None:
+        """Move every node after the tow point's move to ``tow_point``."""
+        tow = np.asarray(tow_point, dtype=float).ravel()
+        depths, reach = self._node_depths_and_reach(tow[2])
+        leader_x, leader_y = tow[0], tow[1]
+        for node, depth in zip(self.nodes, depths, strict=True):
+            dx, dy = leader_x - node[0], leader_y - node[1]
+            distance = math.hypot(dx, dy)
+            if math.isclose(distance, 0.0, abs_tol=1e-8):
+                # The same fallback direction as the follower models.
+                dx, dy, distance = -1.0, 0.0, 1.0
+            leader_x -= reach * dx / distance
+            leader_y -= reach * dy / distance
+            node[:] = leader_x, leader_y, depth
+
+    @property
+    def position(self) -> StateVector:
+        """Position of the last node, which the first sensor follows."""
+        return StateVector(self.nodes[-1])
+
+
 class TowedArray(SensorArray):
     """A line of sensors towed behind a platform on a cable.
 
@@ -171,6 +254,12 @@ class TowedArray(SensorArray):
     current time, not just its instantaneous state, so the array keeps its own per-timestep
     history from the moment it is mounted.
 
+    By default the tow cable is one rigid link, so the first sensor swings about the tow point
+    at the end of a straight cable. With ``cable_segment_length_m`` the cable bends too: it
+    becomes a chain of links no longer than that, and the first sensor follows the last of
+    them (see :class:`_TowCable`). A rigid cable keeps the array off the platform's new course
+    for much longer after a turn, and the difference grows with the cable's length.
+
     Parameters
     ----------
     num_sensors : int
@@ -184,6 +273,9 @@ class TowedArray(SensorArray):
         Depth at which the array is towed in metres.
     reference_sensor_idx : int, optional
         Index of the reference sensor.
+    cable_segment_length_m : float, optional
+        Longest link of a bending tow cable in metres. The cable is divided into the fewest
+        equal links no longer than this. ``None`` keeps the cable rigid.
 
     Attributes
     ----------
@@ -199,6 +291,10 @@ class TowedArray(SensorArray):
     sensor_spacing_m: float = Property(doc="Spacing between sensors in metres")
     array_depth_m: float = Property(doc="Depth at which the array is towed in metres")
     reference_sensor_idx: int = Property(default=0, doc="Index of the reference sensor")
+    cable_segment_length_m: float | None = Property(
+        default=None,
+        doc="Longest link of a bending tow cable in metres; None keeps the cable rigid",
+    )
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Initialise the TowedArray.
@@ -212,6 +308,11 @@ class TowedArray(SensorArray):
 
         """
         super().__init__(*args, **kwargs)
+        if self.cable_segment_length_m is not None and not self.cable_segment_length_m > 0:
+            raise ValueError(
+                f"cable_segment_length_m must be positive, not {self.cable_segment_length_m}."
+            )
+        self._cable: _TowCable | None = None
         self.towed_sensors: list[MovingMovable] = []
         self.platform_history: list[PlatformState] = []
         # Timestamp -> index of its first entry in platform_history, so lookups need not scan it.
@@ -256,6 +357,8 @@ class TowedArray(SensorArray):
         else:
             backwards_heading_xy = StateVector([[-1.0], [0.0]])
 
+        self._cable = self._lay_cable(tow_point_3d, np.asarray(backwards_heading_xy))
+
         towed_sensors = []
         leader_node: MovingMovable | TowedArray = self
 
@@ -277,9 +380,17 @@ class TowedArray(SensorArray):
         for i in range(self.num_sensors):
             offset = self.cable_length_m if i == 0 else self.sensor_spacing_m
 
-            follower_model = _TowedArrayFollowerModel(
-                leader=leader_node, offset=offset, array_depth_m=self.array_depth_m
-            )
+            if i == 0 and self._cable is not None:
+                # The cable bends, so the first sensor follows its last node at one link.
+                follower_model = _TowedArrayFollowerModel(
+                    leader=self._cable,
+                    offset=self._cable.link_length_m,
+                    array_depth_m=self.array_depth_m,
+                )
+            else:
+                follower_model = _TowedArrayFollowerModel(
+                    leader=leader_node, offset=offset, array_depth_m=self.array_depth_m
+                )
 
             if leader_node is self:
                 leader_pos_3d = tow_point_3d
@@ -322,6 +433,37 @@ class TowedArray(SensorArray):
             leader_node = follower
 
         self.towed_sensors = towed_sensors
+
+    def _lay_cable(self, tow_point: StateVector, astern_xy: FloatArray) -> _TowCable | None:
+        """Return a bending cable laid out astern, or None for a rigid cable.
+
+        A cable too short to span the depth to the array is left for the sensor layout to
+        reject.
+        """
+        if self.cable_segment_length_m is None:
+            return None
+        num_links = math.ceil(self.cable_length_m / self.cable_segment_length_m)
+        depth_difference = abs(float(tow_point[2, 0]) - self.array_depth_m)
+        if num_links < 2 or self.cable_length_m < depth_difference:
+            return None
+        cable = _TowCable(self.cable_length_m, num_links, self.array_depth_m)
+        cable.lay_astern(tow_point, astern_xy)
+        return cable
+
+    @property
+    def cable_nodes(self) -> FloatArray:
+        """Current positions of a bending cable's nodes, tow-point end first.
+
+        Returns
+        -------
+        FloatArray
+            Array of shape ``(N, 3)``: the joints between the cable's links, without the tow
+            point or the first sensor. Empty for a rigid cable.
+
+        """
+        if self._cable is None:
+            return np.empty((0, 3))
+        return self._cable.nodes.copy()
 
     def _capture_platform_state(self, timestamp: datetime) -> None:
         """Capture and store the state of the platform and array at a timestamp.
@@ -400,6 +542,8 @@ class TowedArray(SensorArray):
             Additional arguments passed to the followers' transition models.
 
         """
+        if self._cable is not None:
+            self._cable.follow(cast(StateVector, self.position))
         for sensor in self.towed_sensors:
             sensor.move(timestamp, **kwargs)
 
