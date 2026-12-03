@@ -1107,6 +1107,10 @@ def plot_btr(
 
     Optionally overlays truth trajectories and detections on the BTR plot.
 
+    Time increases up the plot, so the newest scan is at the top and older scans lie below
+    it. This is the orientation of a sonar's waterfall display, in which each new scan is
+    inserted at the top and the record flows down the screen [BTR1]_.
+
     Parameters
     ----------
     timesteps : ArrayLike
@@ -1177,6 +1181,11 @@ def plot_btr(
     ValueError
         If ``bearing_convention`` is not one of the above, ``"relative"`` is requested without
         a ``platform``, or the platform has no state at a plotted time.
+
+    References
+    ----------
+    .. [BTR1] Hodges, R. P. "Underwater Acoustics: Analysis, Design and Performance of Sonar."
+              Wiley, Chichester, 2010, Section 13.1.3.2, p. 222.
 
     """
 
@@ -1532,8 +1541,9 @@ def plot_btr(
     y_max = np.max(timesteps_array)
     if using_subplot_target:
         target_fig.update_yaxes(
-            # Set explicit descending bounds to keep a consistent BTR orientation.
-            range=[y_max, y_min],
+            # Time increases up the plot, so the newest scan is at the top, as on a sonar's
+            # waterfall display. Explicit bounds keep that orientation whatever is overlaid.
+            range=[y_min, y_max],
             tickformat="%H:%M",
             autorange=False,
             title="Time (HH:MM)",
@@ -1543,8 +1553,9 @@ def plot_btr(
         )
     else:
         target_fig.update_yaxes(
-            # Set explicit descending bounds to keep a consistent BTR orientation.
-            range=[y_max, y_min],
+            # Time increases up the plot, so the newest scan is at the top, as on a sonar's
+            # waterfall display. Explicit bounds keep that orientation whatever is overlaid.
+            range=[y_min, y_max],
             tickformat="%H:%M",
             autorange=False,
             title="Time (HH:MM)",

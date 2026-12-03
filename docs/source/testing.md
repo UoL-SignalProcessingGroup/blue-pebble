@@ -125,7 +125,7 @@ pytest --collect-only -q
 - spectrogram validation and figure construction, and the PSD of a one-sided tone against
   its power and against the real pressure it stands for
 - ROC/PR plotting and combined subplot behaviour
-- bearing-time records: wrapped bearings, overlays, legend grouping and the mathematical, true and relative bearing conventions
+- bearing-time records: wrapped bearings, overlays, legend grouping, the mathematical, true and relative bearing conventions, and time increasing up the plot
 - world plotting validation and stationary-platform rendering
 
 ### Propagation models
