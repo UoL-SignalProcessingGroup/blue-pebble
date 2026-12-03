@@ -111,6 +111,7 @@ pytest --collect-only -q
 - noise calibration: exact recovery on i.i.d. Gamma data, generalised Pareto tail extrapolation, and held-out Pfa on correlated noise
 - peak consolidation, including clusters that straddle the ±180° wrap
 - passive and multiband detector wiring from beamformed data to Stone Soup detections with `Bearing` state vectors
+- interpolated passive bearings: exact recovery of a parabolic mainlobe between beams, a sinc mainlobe to within a tenth of a beam, beams spaced evenly in sine, the ±180° wrap, edge beams, and the detector's own frame integration
 - active detection on simulated pings: monostatic range within c/(2B), bearing and range from beams,
   the bistatic range sum, a minimum range, held-out Pfa after calibrating on noise-only pings,
   rejection of wrapping CFAR, unbeamformed multi-channel data and resized beams, and a baseband

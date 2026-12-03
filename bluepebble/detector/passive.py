@@ -14,8 +14,9 @@ from stonesoup.types.angle import Bearing
 from stonesoup.types.detection import Detection
 from tqdm import tqdm
 
+from ..sigproc.utils import parabolic_peak_offset
 from ..types.sensordata import PassiveSonarSensorData
-from .algorithms import _CFARDetectorBase, _directional_power
+from .algorithms import _EPS, _CFARDetectorBase, _directional_power
 
 FloatArray: TypeAlias = NDArray[np.float64]
 DetectionArray: TypeAlias = NDArray[np.float64]
@@ -76,6 +77,95 @@ def _scan_bearings(sensor_data: PassiveSonarSensorData) -> FloatArray:
         "beams have no bearings. Simulators with a steering calculator fill them in; for "
         "other sources, set steering_bearings_rad on each PassiveSonarSensorData."
     )
+
+
+_INTERPOLATE_BEARING_DOC = (
+    "If True, report each detection's bearing at the fitted peak of beam power rather than at "
+    "the detecting beam's centre. A parabola is fitted to the frame-integrated power, in dB, of "
+    "the detecting beam and its two neighbours. The default, False, reports the beam centre."
+)
+
+
+def _detection_bearings(
+    detector: _CFARDetectorBase,
+    beamformed_data: ArrayLike,
+    bearings_rad: FloatArray,
+    raw_detections: DetectionArray,
+    interpolate: bool,
+) -> FloatArray:
+    r"""Return the bearing of each detection in a scan.
+
+    Parameters
+    ----------
+    detector : _CFARDetectorBase
+        The detector that produced ``raw_detections``.
+    beamformed_data : ArrayLike
+        The scan's beamformer output, with shape ``(num_beams, num_frames)``.
+    bearings_rad : FloatArray
+        The scan's beam bearings in radians, with shape ``(num_beams,)``.
+    raw_detections : DetectionArray
+        The detector's ``[beam_index, snr_db]`` rows.
+    interpolate : bool
+        Whether to refine each bearing to the fitted peak of beam power.
+
+    Returns
+    -------
+    FloatArray
+        One bearing per detection, in radians. With ``interpolate`` False these are the
+        detecting beams' centres.
+
+    Notes
+    -----
+    The fit is made in beam index, where a mainlobe in dB is close to a parabola, and gives an
+    offset :math:`\delta` of up to half a beam from the detecting beam :math:`k`. The bearing
+    is then read off the straight line between that beam's centre and the neighbour on the
+    offset's side,
+
+    .. math::
+
+        \theta = \theta_k + \delta \, (\theta_{k \pm 1} - \theta_k) \, \mathrm{sgn}(\delta),
+
+    with the step wrapped to +/-180 degrees. The result therefore always lies between two
+    adjacent beam centres, whatever the beam spacing.
+
+    Assumptions
+    -----------
+    - One source dominates the three beams, so their powers trace a single mainlobe.
+    - The beams are close enough that at least three sample the mainlobe.
+    - Bearing varies linearly with beam index between neighbouring beams. This is exact for
+      beams evenly spaced in bearing. For beams evenly spaced in its sine the error grows towards
+      endfire, where it reaches about a fifth of a degree with a hundred beams over a half-plane.
+    - A detection that is not a local maximum of beam power, or that sits on the edge beam of
+      a sweep that is not circular, keeps its beam centre.
+
+    """
+    beam_indices = raw_detections[:, 0].astype(int)
+    bearings = np.asarray(bearings_rad, dtype=np.float64)[beam_indices]
+    num_beams = len(bearings_rad)
+    if not interpolate or num_beams < 3:
+        return bearings
+
+    power_db = 10.0 * np.log10(np.maximum(detector.integrated_power(beamformed_data), _EPS))
+    for row, k in enumerate(beam_indices):
+        if detector.circular:
+            below, above = (k - 1) % num_beams, (k + 1) % num_beams
+        elif 0 < k < num_beams - 1:
+            below, above = k - 1, k + 1
+        else:
+            continue
+        mainlobe = power_db[[below, k, above]]
+        if mainlobe[1] < max(mainlobe[0], mainlobe[2]):
+            continue
+        offset = parabolic_peak_offset(mainlobe, 1)
+        step_up = _wrap_to_pi(bearings_rad[above] - bearings_rad[k])
+        step_down = _wrap_to_pi(bearings_rad[k] - bearings_rad[below])
+        bearings[row] += offset * (step_up if offset >= 0 else step_down)
+    return bearings
+
+
+def _wrap_to_pi(angle_rad: float) -> float:
+    """Wrap an angle in radians to [-pi, pi)."""
+    return float((angle_rad + np.pi) % (2.0 * np.pi) - np.pi)
 
 
 def beam_power(beamformed_data: ArrayLike, decibels: bool = False) -> FloatArray:
@@ -225,6 +315,11 @@ class PassiveSonarDetector(DetectionReader):
     :class:`~stonesoup.types.angle.Bearing`, so a tracker's innovations wrap correctly at
     +/-180 degrees instead of reading a small step across the wrap as a jump of nearly 360.
 
+    A beam centre is only as fine as the beam spacing, and a slowly moving source keeps the same
+    one for many scans, so its bearing error repeats and then jumps. Set
+    ``interpolate_bearing`` to report the fitted peak of beam power across the detecting beam
+    and its two neighbours instead.
+
     In sonar terms this is noise normalisation across bearing followed by a detection threshold
     on the normalised beam powers; CA-CFAR corresponds to a split-window normaliser. See
     "Relation to sonar noise normalisation" in :class:`~.algorithms._CFARDetectorBase` and
@@ -237,6 +332,9 @@ class PassiveSonarDetector(DetectionReader):
         raw beamformed data.
     sensor_data_gen : Generator[SensorDataStep, None, None]
         Generator yielding sensor-data batches.
+    interpolate_bearing : bool
+        Whether each detection's bearing is the fitted peak of beam power (True) or the
+        detecting beam's centre (False, the default).
 
     """
 
@@ -260,6 +358,7 @@ class PassiveSonarDetector(DetectionReader):
         doc="Percentile of directional power used as the noise floor when "
         "reported_snr_reference is 'global'. Ignored otherwise.",
     )
+    interpolate_bearing: bool = Property(default=False, doc=_INTERPOLATE_BEARING_DOC)
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Initialise the passive sonar detector."""
@@ -356,10 +455,16 @@ class PassiveSonarDetector(DetectionReader):
                 raw_detections: DetectionArray = self.detector.detect(beamformed_data)
 
                 if raw_detections.size > 0:
-                    for raw_det in raw_detections:
-                        detection_index = int(raw_det[0])
-                        bearing_rad = bearings_rad[detection_index]
-
+                    detection_bearings_rad = _detection_bearings(
+                        self.detector,
+                        beamformed_data,
+                        bearings_rad,
+                        raw_detections,
+                        self.interpolate_bearing,
+                    )
+                    for raw_det, bearing_rad in zip(
+                        raw_detections, detection_bearings_rad, strict=True
+                    ):
                         detections.add(
                             Detection(
                                 state_vector=[[Bearing(bearing_rad)]],
@@ -406,6 +511,7 @@ class BandDetector(Base):
         doc="Percentile of directional power used as the noise floor when "
         "reported_snr_reference is 'global'. Ignored otherwise.",
     )
+    interpolate_bearing: bool = Property(default=False, doc=_INTERPOLATE_BEARING_DOC)
 
     def detect(self, beamformed_data: ArrayLike) -> tuple[FloatArray, DetectionArray]:
         """Run this band's detector against its raw beamformed data.
@@ -669,11 +775,22 @@ class MultibandPassiveSonarDetector(DetectionReader):
                     band_detector = self._detector_for(band_label)
                     snr, raw_detections = band_detector.detect(data[band_idx])
                     self._reported_snr_history[band_label].append(snr)
+                    if raw_detections.size == 0:
+                        continue
 
-                    for raw_det in raw_detections:
+                    detection_bearings_rad = _detection_bearings(
+                        band_detector.detector,
+                        data[band_idx],
+                        bearings_rad,
+                        raw_detections,
+                        band_detector.interpolate_bearing,
+                    )
+                    for raw_det, bearing_rad in zip(
+                        raw_detections, detection_bearings_rad, strict=True
+                    ):
                         detections_by_band[band_label].add(
                             Detection(
-                                state_vector=[[Bearing(bearings_rad[int(raw_det[0])])]],
+                                state_vector=[[Bearing(bearing_rad)]],
                                 timestamp=sensor_data.timestamp,
                                 metadata={"band": band_label, "snr_db": float(raw_det[1])},
                             )

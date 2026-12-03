@@ -114,6 +114,18 @@ def _load_passive_detector_module(monkeypatch):
     _install_fake_passive_dependencies(monkeypatch)
     install_repo_package(monkeypatch, "bluepebble", "bluepebble")
     install_repo_package(monkeypatch, "bluepebble.detector", "bluepebble/detector")
+    # passive.py takes its peak fit from sigproc.utils, which depends only on numpy. Loading
+    # that one module keeps the rest of the sigproc package out of the fake environment.
+    install_repo_package(monkeypatch, "bluepebble.sigproc", "bluepebble/sigproc")
+    # Registered through monkeypatch first, so the entry the loader writes is undone afterwards
+    # and any real module that was there is put back.
+    monkeypatch.setitem(
+        sys.modules, "bluepebble.sigproc.utils", ModuleType("bluepebble.sigproc.utils")
+    )
+    load_package_module_from_repo(
+        "bluepebble/sigproc/utils.py",
+        "bluepebble.sigproc.utils",
+    )
     load_package_module_from_repo(
         "bluepebble/detector/algorithms.py",
         "bluepebble.detector.algorithms",
@@ -694,3 +706,189 @@ def test_detections_gen_raises_when_beams_have_no_bearings(monkeypatch) -> None:
 
     with pytest.raises(ValueError, match="no steering_bearings_rad"):
         list(detector.detections_gen())
+
+
+# --------------------------------------------------------------------------
+# PassiveSonarDetector: interpolated bearings
+# --------------------------------------------------------------------------
+
+
+def _mainlobe_scan(peak_index, bearings_rad, num_frames=4, width_beams=1.5):
+    """Sensor data whose beam power is one mainlobe peaking at a fractional beam index.
+
+    The lobe is a parabola in dB against beam index, which is the shape the fit assumes, so a
+    correct fit recovers ``peak_index`` exactly.
+    """
+    index = np.arange(len(bearings_rad), dtype=float)
+    power_db = -3.0 * ((index - peak_index) / width_beams) ** 2
+    amplitude = 10.0 ** (power_db / 20.0)
+    return SimpleNamespace(
+        beamformed_data=np.tile(amplitude[:, np.newaxis], (1, num_frames)).astype(complex),
+        timestamp=datetime(2026, 1, 1, 12, 0, 0),
+        steering_bearings_rad=np.asarray(bearings_rad, dtype=float),
+    )
+
+
+def _lobe_detector(passive, circular=False):
+    """Return a real CFAR detector that fires on the lobe's strongest beam only."""
+    algorithms = sys.modules["bluepebble.detector.algorithms"]
+    return algorithms.CACFARDetector(
+        num_guard_cells=4, num_training_cells=4, threshold_factor=2.0, circular=circular
+    )
+
+
+def _detected_bearings(passive, sensor_data, interpolate, circular=False):
+    """Run a detector over one scan and return its detections' bearings, sorted."""
+    detector = passive.PassiveSonarDetector(
+        detector=_lobe_detector(passive, circular=circular),
+        sensor_data_gen=iter([(sensor_data.timestamp, [sensor_data])]),
+        interpolate_bearing=interpolate,
+    )
+    ((_, detections),) = list(detector.detections_gen())
+    return sorted(float(d.state_vector[0, 0]) for d in detections)
+
+
+def test_bearing_is_the_beam_centre_by_default(monkeypatch) -> None:
+    """Without the option, a source between two beams is reported at the nearer beam's centre."""
+    passive = _load_passive_detector_module(monkeypatch)
+    bearings = np.radians(np.arange(0.0, 64.0, 2.0))
+
+    (bearing,) = _detected_bearings(passive, _mainlobe_scan(15.3, bearings), interpolate=False)
+
+    assert bearing == pytest.approx(bearings[15])
+
+
+@pytest.mark.parametrize("peak_index", [15.0, 15.2, 15.49, 14.6, 20.75])
+def test_interpolated_bearing_recovers_a_source_between_beams(monkeypatch, peak_index) -> None:
+    """The fitted bearing is the source's, not the beam centre's, for evenly spaced beams."""
+    passive = _load_passive_detector_module(monkeypatch)
+    spacing = np.radians(2.0)
+    bearings = spacing * np.arange(32.0)
+
+    (bearing,) = _detected_bearings(passive, _mainlobe_scan(peak_index, bearings), True)
+
+    assert bearing == pytest.approx(spacing * peak_index, abs=1e-9)
+
+
+def test_interpolated_bearing_beats_the_beam_centre_for_a_sinc_mainlobe(monkeypatch) -> None:
+    """A real mainlobe is not a parabola in dB, but the fit lands within a tenth of a beam."""
+    passive = _load_passive_detector_module(monkeypatch)
+    spacing = np.radians(1.0)
+    bearings = spacing * np.arange(64.0)
+    peak_index = 30.37
+    # Uniform line array: a sinc mainlobe four beams wide between its first nulls.
+    amplitude = np.sinc((np.arange(64.0) - peak_index) / 2.0)
+    scan = SimpleNamespace(
+        beamformed_data=np.tile(amplitude[:, np.newaxis], (1, 4)).astype(complex),
+        timestamp=datetime(2026, 1, 1, 12, 0, 0),
+        steering_bearings_rad=bearings,
+    )
+
+    centre = min(_detected_bearings(passive, scan, False), key=lambda b: abs(b - 0.53))
+    fitted = min(_detected_bearings(passive, scan, True), key=lambda b: abs(b - 0.53))
+
+    truth = spacing * peak_index
+    assert abs(centre - truth) == pytest.approx(0.37 * spacing, abs=1e-9)
+    assert abs(fitted - truth) < 0.1 * spacing
+
+
+@pytest.mark.parametrize("peak_index", [20.3, 36.4, 36.6, 38.75])
+def test_interpolated_bearing_follows_unevenly_spaced_beams(monkeypatch, peak_index) -> None:
+    """With beams even in the sine of bearing, the fit reads bearing off the beams' own centres.
+
+    The bearing is the straight line between the two beam centres either side of the peak, so
+    it matches linear interpolation of bearing against beam index, and never leaves that pair.
+    """
+    passive = _load_passive_detector_module(monkeypatch)
+    bearings = np.arcsin(np.linspace(-0.98, 0.98, 41))
+
+    (fitted,) = _detected_bearings(passive, _mainlobe_scan(peak_index, bearings), True)
+
+    assert fitted == pytest.approx(np.interp(peak_index, np.arange(41.0), bearings), abs=1e-9)
+    assert bearings[int(peak_index)] <= fitted <= bearings[int(peak_index) + 1]
+
+
+def test_interpolated_bearing_keeps_the_centre_of_an_edge_beam(monkeypatch) -> None:
+    """A sweep that is not circular has no beam beyond its edge to fit with."""
+    passive = _load_passive_detector_module(monkeypatch)
+    bearings = np.radians(np.arange(0.0, 64.0, 2.0))
+    detector = _lobe_detector(passive, circular=False)
+
+    first = passive._detection_bearings(
+        detector,
+        _mainlobe_scan(0.3, bearings).beamformed_data,
+        bearings,
+        np.array([[0.0, 9.0]]),
+        True,
+    )
+    last = passive._detection_bearings(
+        detector,
+        _mainlobe_scan(30.7, bearings).beamformed_data,
+        bearings,
+        np.array([[31.0, 9.0]]),
+        True,
+    )
+
+    np.testing.assert_allclose(first, [bearings[0]])
+    np.testing.assert_allclose(last, [bearings[31]])
+
+
+def test_interpolated_bearing_fits_across_the_wrap_of_a_circular_sweep(monkeypatch) -> None:
+    """On a full circle the last beam's neighbour is the first, across +/-180 degrees."""
+    passive = _load_passive_detector_module(monkeypatch)
+    num_beams = 36
+    spacing = 2.0 * np.pi / num_beams
+    bearings = -np.pi + spacing * np.arange(num_beams)  # beam 35 is at 170 degrees
+    index = np.arange(num_beams, dtype=float)
+    peak_index = 35.4  # 174 degrees, between the last beam and the first
+    wrapped_distance = (index - peak_index + num_beams / 2) % num_beams - num_beams / 2
+    amplitude = 10.0 ** (-3.0 * (wrapped_distance / 1.5) ** 2 / 20.0)
+    scan = SimpleNamespace(
+        beamformed_data=np.tile(amplitude[:, np.newaxis], (1, 4)).astype(complex),
+        timestamp=datetime(2026, 1, 1, 12, 0, 0),
+        steering_bearings_rad=bearings,
+    )
+
+    (bearing,) = _detected_bearings(passive, scan, interpolate=True, circular=True)
+
+    assert bearing == pytest.approx(-np.pi + spacing * peak_index, abs=1e-9)
+
+
+def test_interpolated_bearing_ignores_a_detection_that_is_not_a_peak(monkeypatch) -> None:
+    """A cell on a slope keeps its beam centre: a parabola's vertex there can be far away."""
+    passive = _load_passive_detector_module(monkeypatch)
+    bearings = np.radians(np.arange(0.0, 20.0, 2.0))
+    scan = _mainlobe_scan(5.0, bearings)
+    raw_detections = np.array([[3.0, 9.0]])  # on the lobe's flank, two beams from its peak
+
+    result = passive._detection_bearings(
+        _lobe_detector(passive), scan.beamformed_data, bearings, raw_detections, True
+    )
+
+    np.testing.assert_allclose(result, [bearings[3]])
+
+
+def test_interpolated_bearing_uses_the_detectors_frame_integration(monkeypatch) -> None:
+    """The fit is made on the profile the detector thresholds, so a median ignores a spike."""
+    passive = _load_passive_detector_module(monkeypatch)
+    algorithms = sys.modules["bluepebble.detector.algorithms"]
+    spacing = np.radians(2.0)
+    bearings = spacing * np.arange(32.0)
+    scan = _mainlobe_scan(15.3, bearings, num_frames=5)
+    scan.beamformed_data[16, 0] = 30.0  # one frame's spike in the neighbouring beam
+    raw_detections = np.array([[15.0, 9.0]])
+
+    def fitted(frame_integration):
+        detector = algorithms.CACFARDetector(
+            num_guard_cells=4,
+            num_training_cells=4,
+            threshold_factor=2.0,
+            circular=False,
+            frame_integration=frame_integration,
+        )
+        return passive._detection_bearings(
+            detector, scan.beamformed_data, bearings, raw_detections, True
+        )[0]
+
+    assert fitted("median") == pytest.approx(spacing * 15.3, abs=1e-9)
+    assert fitted("mean") == pytest.approx(bearings[15])  # beam 16 now outranks beam 15
