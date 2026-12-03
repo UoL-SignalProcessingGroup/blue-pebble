@@ -676,6 +676,46 @@ def test_plot_btr_accepts_custom_color_limits(monkeypatch) -> None:
     assert heatmap.zmax == 20.0
 
 
+def test_plot_btr_puts_the_newest_scan_at_the_top(monkeypatch) -> None:
+    """Time increases up a BTR, as on a waterfall display where new scans enter at the top."""
+    plotter = _load_plotter(monkeypatch)
+    times = np.array([datetime(2026, 1, 1, 12, minute, 0) for minute in (0, 1, 2)])
+
+    fig = plotter.plot_btr(
+        timesteps=times,
+        steering_azimuths=np.array([-180.0, 180.0]),
+        data=np.arange(6.0).reshape(3, 2),
+    )
+
+    # A Plotly axis runs from range[0] at the bottom to range[1] at the top.
+    bottom, top = fig.layout.yaxis.range
+    assert (bottom, top) == (times[0], times[-1])
+    assert fig.layout.yaxis.autorange is False
+    # Each row keeps its own time, so the heatmap is flipped with the axis, not relabelled.
+    assert list(fig.data[0].y) == list(times)
+    np.testing.assert_array_equal(fig.data[0].z, np.arange(6.0).reshape(3, 2))
+
+
+def test_plot_btr_in_a_subplot_puts_the_newest_scan_at_the_top(monkeypatch) -> None:
+    """The orientation is the same when the BTR is drawn into a subplot cell."""
+    plotter = _load_plotter(monkeypatch)
+    times = np.array([datetime(2026, 1, 1, 12, minute, 0) for minute in (0, 1, 2)])
+    fig = plotter.make_subplots(rows=1, cols=2)
+
+    plotter.plot_btr(
+        timesteps=times,
+        steering_azimuths=np.array([-180.0, 180.0]),
+        data=np.arange(6.0).reshape(3, 2),
+        fig=fig,
+        row=1,
+        col=2,
+    )
+
+    bottom, top = fig.layout.yaxis2.range
+    assert (bottom, top) == (times[0], times[-1])
+    assert fig.layout.yaxis.range is None  # the other cell is left alone
+
+
 def test_plot_btr_rejects_invalid_color_limits(monkeypatch) -> None:
     """BTR color scale bounds should be finite and ordered when both are provided."""
     plotter = _load_plotter(monkeypatch)
