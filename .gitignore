@@ -40,6 +40,10 @@ scalene-profile.html
 
 # Measured data
 docs/examples/measured_data
+# SWellEx-96 data from docs/SWellEx96_examples/download_swellex96.py, and the figures
+# processing_swellex96_hla_data.py makes from it
+/docs/SWellEx96/
+/docs/SWellEx96_figs/
 
 # Generated PDF figures
 *.pdf

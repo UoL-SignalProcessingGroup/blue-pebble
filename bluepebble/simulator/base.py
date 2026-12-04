@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 ComplexArray: TypeAlias = NDArray[np.complexfloating[Any, Any]]
 FloatArray: TypeAlias = NDArray[np.float64]
+# Simulators synthesise complex signals; a played-back recording is real.
+SignalArray: TypeAlias = ComplexArray | NDArray[np.floating[Any]]
 SensorBatch: TypeAlias = tuple[datetime, set[PassiveSonarSensorData]]
 TModel = TypeVar("TModel")
 
@@ -300,7 +302,7 @@ class SonarArraySimulatorBase(SensorSimulator):
     def _beamform_if_configured(
         self,
         timestamp: datetime,
-        sensor_signals: ComplexArray,
+        sensor_signals: SignalArray,
     ) -> tuple[object | None, FloatArray | None]:
         """Run beamforming for one snapshot when configured.
 
@@ -309,7 +311,7 @@ class SonarArraySimulatorBase(SensorSimulator):
         timestamp : datetime
             Snapshot timestamp used to query platform state.
         sensor_signals : numpy.ndarray
-            Complex sensor data with shape ``(num_sensors, num_samples)``.
+            Sensor data, complex or real, with shape ``(num_sensors, num_samples)``.
 
         Returns
         -------
@@ -347,7 +349,79 @@ class SonarArraySimulatorBase(SensorSimulator):
         return output, bearings
 
 
-class PassiveSonarArraySimulatorBase(SonarArraySimulatorBase):
+class _PassiveSensorDataSimulatorBase(SonarArraySimulatorBase):
+    """Base for simulators that emit beamformed :class:`~.PassiveSonarSensorData`.
+
+    Shared by :class:`PassiveSonarArraySimulatorBase` and
+    :class:`~.RecordedPassiveSonarArraySimulator`.
+    """
+
+    def _band_labels(self) -> list[str] | None:
+        """Return the configured beamformer's band labels.
+
+        Returns
+        -------
+        list of str or None
+            One label per band when the beamformer is configured for multiband output;
+            ``None`` for single-band beamformers, for those that do not support bands at
+            all, and when no beamformer is configured.
+
+        """
+        bands = getattr(self.beamformer, "bands", None)
+        if not bands:
+            return None
+        return [band.label for band in bands]
+
+    def _make_sensor_data(
+        self,
+        timestamp: datetime,
+        sensor_signals: SignalArray,
+        beamformed_data: object | None,
+        steering_bearings_rad: FloatArray | None = None,
+    ) -> PassiveSonarSensorData:
+        """Build a passive-sonar sensor-data payload.
+
+        Band labels are taken from the configured beamformer rather than the caller, so a
+        multiband beamformer's output arrives downstream already keyed by band.
+
+        Parameters
+        ----------
+        timestamp : datetime
+            Snapshot timestamp.
+        sensor_signals : numpy.ndarray
+            Raw sensor signals, complex or real, with shape ``(num_sensors, num_samples)``.
+        beamformed_data : object
+            Optional beamformer output payload.
+        steering_bearings_rad : FloatArray, optional
+            Each beam's bearing for this snapshot, from :meth:`_beamform_if_configured`.
+
+        Returns
+        -------
+        PassiveSonarSensorData
+            Stone Soup-compatible sensor-data object.
+
+        """
+        return PassiveSonarSensorData(
+            raw_signals=sensor_signals,
+            beamformed_data=beamformed_data,
+            timestamp=timestamp,
+            band_labels=self._band_labels() if beamformed_data is not None else None,
+            steering_bearings_rad=steering_bearings_rad,
+        )
+
+    @abstractmethod
+    def sensor_data_gen(self) -> Iterator[SensorBatch]:
+        """Yield timestamped passive-sonar sensor snapshots.
+
+        Yields
+        ------
+        tuple of (datetime, set of PassiveSonarSensorData)
+            Timestamp and one-element sensor-data set for that timestamp.
+
+        """
+
+
+class PassiveSonarArraySimulatorBase(_PassiveSensorDataSimulatorBase):
     """Common base class for passive-sonar array simulators.
 
     This class centralises properties and utility methods shared by
@@ -382,67 +456,3 @@ class PassiveSonarArraySimulatorBase(SonarArraySimulatorBase):
                 "bluepebble.arrays.TowedArray on a SonarPlatform and pass the array as array=."
             )
         super().__init__(*args, **kwargs)
-
-    def _band_labels(self) -> list[str] | None:
-        """Return the configured beamformer's band labels.
-
-        Returns
-        -------
-        list of str or None
-            One label per band when the beamformer is configured for multiband output;
-            ``None`` for single-band beamformers, for those that do not support bands at
-            all, and when no beamformer is configured.
-
-        """
-        bands = getattr(self.beamformer, "bands", None)
-        if not bands:
-            return None
-        return [band.label for band in bands]
-
-    def _make_sensor_data(
-        self,
-        timestamp: datetime,
-        sensor_signals: ComplexArray,
-        beamformed_data: object | None,
-        steering_bearings_rad: FloatArray | None = None,
-    ) -> PassiveSonarSensorData:
-        """Build a passive-sonar sensor-data payload.
-
-        Band labels are taken from the configured beamformer rather than the caller, so a
-        multiband beamformer's output arrives downstream already keyed by band.
-
-        Parameters
-        ----------
-        timestamp : datetime
-            Snapshot timestamp.
-        sensor_signals : numpy.ndarray
-            Complex raw sensor signals with shape ``(num_sensors, num_samples)``.
-        beamformed_data : object
-            Optional beamformer output payload.
-        steering_bearings_rad : FloatArray, optional
-            Each beam's bearing for this snapshot, from :meth:`_beamform_if_configured`.
-
-        Returns
-        -------
-        PassiveSonarSensorData
-            Stone Soup-compatible sensor-data object.
-
-        """
-        return PassiveSonarSensorData(
-            raw_signals=sensor_signals,
-            beamformed_data=beamformed_data,
-            timestamp=timestamp,
-            band_labels=self._band_labels() if beamformed_data is not None else None,
-            steering_bearings_rad=steering_bearings_rad,
-        )
-
-    @abstractmethod
-    def sensor_data_gen(self) -> Iterator[SensorBatch]:
-        """Yield timestamped passive-sonar sensor snapshots.
-
-        Yields
-        ------
-        tuple of (datetime, set of PassiveSonarSensorData)
-            Timestamp and one-element sensor-data set for that timestamp.
-
-        """
