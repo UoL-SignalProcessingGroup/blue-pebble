@@ -4,6 +4,7 @@ from .base import ArrayState, HostState, PlatformState, RigidArray, SensorArray
 from .bowarray import BowArray
 from .flankarray import FlankArray
 from .singlesensorarray import SingleSensorArray
+from .surveyedarray import SurveyedArray
 from .towedarray import TowedArray
 
 __all__ = [
@@ -15,5 +16,6 @@ __all__ = [
     "PlatformState",
     "RigidArray",
     "SensorArray",
+    "SurveyedArray",
     "TowedArray",
 ]

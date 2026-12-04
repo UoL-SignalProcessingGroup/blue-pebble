@@ -2,9 +2,17 @@
 
 from ..arrays.base import PlatformState
 from .base import SonarPlatform
+from .frames import LocalTangentFrame, compass_to_math_azimuth_rad, math_azimuth_to_compass_deg
 from .sonobuoy import Sonobuoy
 
-__all__ = ["PlatformState", "SonarPlatform", "Sonobuoy"]
+__all__ = [
+    "LocalTangentFrame",
+    "PlatformState",
+    "SonarPlatform",
+    "Sonobuoy",
+    "compass_to_math_azimuth_rad",
+    "math_azimuth_to_compass_deg",
+]
 
 # Removed names, mapped to their replacements. ImportError rather than AttributeError, because
 # `from ... import X` discards an AttributeError's message.
