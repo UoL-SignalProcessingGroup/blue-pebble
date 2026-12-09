@@ -57,20 +57,20 @@ once. Response and self-noise models will be added to `Hydrophone` later.
 
 ## Tow cable
 
-By default a towed array's cable is one rigid link, so the first sensor swings about the tow point
-at the end of a straight cable. Give `cable_segment_length_m` to let the cable bend: it becomes a
-chain of equal links no longer than that, and each link follows the one ahead as the sensors do.
+A towed array's cable and sensors follow the tow point's horizontal path. Each sensor is on the
+path a fixed distance behind the tow point: the cable's horizontal reach for the first sensor, and
+one sensor spacing more for each after it. Distances are measured along the path, so a change of
+speed does not change the array's shape.
 
-```python
-TowedArray(num_sensors=64, cable_length_m=800.0, sensor_spacing_m=1.0, array_depth_m=-60.0,
-           cable_segment_length_m=10.0)
-```
+Through a turn the array bends to the shape of the track, and it comes onto the new course once
+it has been towed through the turn. A 75 m array on 830 m of cable, after a 90° turn at 1°/s and
+3.09 m/s, has its heading vary by more than 0.5° along its length for 112 s.
 
-The difference shows after a turn and grows with the cable's length. A bending cable follows the
-platform round the turn, so the array comes onto the new course once it has been towed through
-it. A rigid cable swings the array round slowly instead, and a long one keeps it off the new
-course for many times longer. The cable is kinematic, with no drag or tension, and
-`TowedArray.cable_nodes` gives its current shape.
+This is the "water pulley" solution of Gray, Anderson and Bitmead (1993), in which transverse
+displacements move down the array at the tow speed with no damping. It assumes no drag or
+tension, and holds for disturbances whose wavelengths are comparable to or longer than the
+array. The cable runs straight in depth from the tow point to the array. `TowedArray.cable_nodes`
+gives points along the cable, at most 10 m apart, for drawing it.
 
 ## Bow array shapes
 
