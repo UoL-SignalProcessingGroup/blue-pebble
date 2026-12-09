@@ -40,6 +40,21 @@ ship.arrays  # (TowedArray, BowArray, FlankArray, FlankArray)
 
 Mount a towed array before the flank panels so their footprint is checked against its tow point.
 
+## Sensors
+
+Every array holds one `Hydrophone` per sensor in `sensors`, in sensor order. The array sets each
+hydrophone's position, and the hydrophone only reads it.
+
+```python
+towed = ship.arrays[0]
+towed.sensors[0].position  # current world-frame position, shape (3, 1)
+towed.sensors[0].states    # one state per captured timestamp
+```
+
+A hydrophone's `position` and `states` are rebuilt from the array on each read, so code that
+runs every step should read `towed.array.state_vector`, which holds every sensor's position at
+once. Response and self-noise models will be added to `Hydrophone` later.
+
 ## Tow cable
 
 By default a towed array's cable is one rigid link, so the first sensor swings about the tow point

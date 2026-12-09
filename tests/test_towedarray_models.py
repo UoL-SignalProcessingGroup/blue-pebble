@@ -1,4 +1,4 @@
-"""Unit tests for SonarPlatform, TowedArray and the towed-array follower models."""
+"""Unit tests for SonarPlatform, TowedArray and its tow chain."""
 
 from __future__ import annotations
 
@@ -72,103 +72,71 @@ def _make_mounted(
 
 
 # ---------------------------------------------------------------------------
-# Follower models
+# Tow chain
 # ---------------------------------------------------------------------------
 
 
-def test_follower_model_uses_default_direction_when_positions_overlap(bp) -> None:
-    """Follower should fall back to the -x direction when leader and follower overlap."""
-    leader = SimpleNamespace(position=StateVector([10.0, 5.0, 2.0]))
-    model = bp.towedarray._FollowerModel(leader=leader, offset=4.0)
-
-    new_position = model.function(State(StateVector([10.0, 5.0, 2.0])))
-
-    np.testing.assert_allclose(new_position.ravel(), [14.0, 5.0, 2.0])
-
-
-def test_follower_model_moves_toward_leader_with_configured_offset(bp) -> None:
-    """Follower should end up exactly ``offset`` behind the leader."""
-    leader = SimpleNamespace(position=StateVector([3.0, 4.0, 0.0]))
-    model = bp.towedarray._FollowerModel(leader=leader, offset=1.0)
-
-    new_position = model.function(State(StateVector([0.0, 0.0, 0.0])))
-
-    np.testing.assert_allclose(new_position.ravel(), [2.4, 3.2, 0.0], atol=1e-12)
+def _chain(bp, points, **kwargs):
+    """Return a tow chain of one rigid link with its points set to ``points``."""
+    settings = dict(
+        cable_length_m=10.0, num_links=1, num_sensors=1, sensor_spacing_m=5.0, array_depth_m=0.0
+    )
+    settings.update(kwargs)
+    chain = bp.towedarray._TowChain(**settings)
+    chain.points[:] = points
+    return chain
 
 
-def test_follower_model_with_zero_offset_places_follower_at_leader(bp) -> None:
-    """A zero offset puts the follower on the leader."""
-    leader = SimpleNamespace(position=StateVector([7.0, -2.0, 3.0]))
-    model = bp.towedarray._FollowerModel(leader=leader, offset=0.0)
+def test_chain_point_moves_towards_its_leader_and_stops_one_link_short(bp) -> None:
+    """A point moves along the line to its leader's new position and stops one link short."""
+    chain = _chain(bp, [[0.0, 0.0, 0.0]], cable_length_m=1.0)
 
-    new_position = model.function(State(StateVector([0.0, 0.0, 0.0])))
+    chain.follow(StateVector([3.0, 4.0, 0.0]))
 
-    np.testing.assert_allclose(new_position.ravel(), [7.0, -2.0, 3.0])
+    np.testing.assert_allclose(chain.points, [[2.4, 3.2, 0.0]], atol=1e-12)
 
 
-def test_follower_model_extra_kwargs_are_ignored(bp) -> None:
-    """Transition-model keyword arguments (e.g. time_interval) should not change the result."""
-    leader = SimpleNamespace(position=StateVector([3.0, 4.0, 0.0]))
-    model = bp.towedarray._FollowerModel(leader=leader, offset=1.0)
-    state = State(StateVector([0.0, 0.0, 0.0]))
+def test_chain_point_on_its_leader_takes_the_direction_to_it_as_minus_x(bp) -> None:
+    """A point with no direction to its leader ends up one link along +x from it."""
+    chain = _chain(bp, [[10.0, 5.0, 0.0]], cable_length_m=4.0)
 
-    np.testing.assert_array_equal(
-        model.function(state, time_interval=timedelta(seconds=1), noise=False),
-        model.function(state),
+    chain.follow(StateVector([10.0, 5.0, 0.0]))
+
+    np.testing.assert_allclose(chain.points, [[14.0, 5.0, 0.0]])
+
+
+def test_chain_link_reaches_astern_what_its_drop_leaves(bp) -> None:
+    """A 13 m link dropping 5 m reaches 12 m horizontally, and the sensor keeps its depth."""
+    chain = _chain(bp, [[4.0, 0.0, 95.0]], cable_length_m=13.0, array_depth_m=95.0)
+
+    chain.follow(StateVector([10.0, 0.0, 100.0]))
+
+    np.testing.assert_allclose(chain.points, [[-2.0, 0.0, 95.0]], atol=1e-12)
+
+
+@pytest.mark.parametrize("cable_length_m", [10.0, 5.0])
+def test_chain_link_no_longer_than_its_drop_hangs_straight_down(bp, cable_length_m) -> None:
+    """A link exactly as long as its 10 m drop, or shorter, has no horizontal reach."""
+    chain = _chain(bp, [[-5.0, 0.0, 10.0]], cable_length_m=cable_length_m, array_depth_m=10.0)
+
+    chain.follow(StateVector([0.0, 0.0, 20.0]))
+
+    np.testing.assert_allclose(chain.points, [[0.0, 0.0, 10.0]], atol=1e-12)
+
+
+def test_chain_sensors_follow_at_the_sensor_spacing(bp) -> None:
+    """After the cable, each sensor stops sensor_spacing_m short of the sensor ahead."""
+    chain = _chain(
+        bp,
+        [[0.0, 0.0, 0.0], [0.0, -3.0, 0.0]],
+        cable_length_m=5.0,
+        num_sensors=2,
+        sensor_spacing_m=2.0,
     )
 
+    chain.follow(StateVector([3.0, 4.0, 0.0]))
 
-def test_towed_array_follower_model_handles_zero_horizontal_distance(bp) -> None:
-    """If the slant offset is shorter than the depth gap, the horizontal offset is zero."""
-    leader = SimpleNamespace(position=StateVector([5.0, 1.0, 120.0]))
-    model = bp.towedarray._TowedArrayFollowerModel(leader=leader, offset=10.0, array_depth_m=60.0)
-
-    new_position = model.function(State(StateVector([5.0, 1.0, 80.0])))
-
-    np.testing.assert_allclose(new_position.ravel(), [5.0, 1.0, 60.0])
-
-
-def test_towed_array_follower_model_keeps_depth_and_applies_horizontal_offset(bp) -> None:
-    """Follower should keep the array depth and take its horizontal offset from the slant."""
-    leader = SimpleNamespace(position=StateVector([10.0, 0.0, 100.0]))
-    model = bp.towedarray._TowedArrayFollowerModel(leader=leader, offset=13.0, array_depth_m=95.0)
-
-    new_position = model.function(State(StateVector([4.0, 0.0, 100.0])))
-
-    # horizontal offset = sqrt(13^2 - 5^2) = 12
-    np.testing.assert_allclose(new_position.ravel(), [-2.0, 0.0, 95.0], atol=1e-12)
-
-
-def test_towed_array_follower_model_uses_default_xy_direction_when_positions_overlap(bp) -> None:
-    """When leader and follower share an XY position, fall back to the -x direction."""
-    leader = SimpleNamespace(position=StateVector([5.0, 3.0, 100.0]))
-    model = bp.towedarray._TowedArrayFollowerModel(leader=leader, offset=30.0, array_depth_m=90.0)
-
-    new_position = model.function(State(StateVector([5.0, 3.0, 90.0])))
-
-    np.testing.assert_allclose(new_position.ravel(), [5.0 + np.sqrt(800), 3.0, 90.0])
-
-
-def test_towed_array_follower_model_exact_depth_boundary_gives_zero_horizontal(bp) -> None:
-    """A slant offset equal to the depth gap leaves no horizontal offset."""
-    leader = SimpleNamespace(position=StateVector([0.0, 0.0, 20.0]))
-    model = bp.towedarray._TowedArrayFollowerModel(leader=leader, offset=10.0, array_depth_m=10.0)
-
-    new_position = model.function(State(StateVector([-5.0, 0.0, 10.0])))
-
-    np.testing.assert_allclose(new_position.ravel(), [0.0, 0.0, 10.0], atol=1e-12)
-
-
-def test_towed_array_follower_model_zero_depth_difference_uses_full_slant_as_horizontal(
-    bp,
-) -> None:
-    """At the leader's depth, the whole slant offset is horizontal."""
-    leader = SimpleNamespace(position=StateVector([10.0, 0.0, 50.0]))
-    model = bp.towedarray._TowedArrayFollowerModel(leader=leader, offset=4.0, array_depth_m=50.0)
-
-    new_position = model.function(State(StateVector([0.0, 0.0, 50.0])))
-
-    np.testing.assert_allclose(new_position.ravel(), [6.0, 0.0, 50.0], atol=1e-12)
+    np.testing.assert_allclose(chain.points, [[0.0, 0.0, 0.0], [0.0, -2.0, 0.0]], atol=1e-12)
 
 
 def test_platform_state_position_returns_platform_xyz(bp) -> None:
@@ -176,7 +144,7 @@ def test_platform_state_position_returns_platform_xyz(bp) -> None:
     platform_state = State(StateVector([1.0, 9.0, 2.0, 8.0, 3.0, 7.0]))
     state = bp.towedarray.PlatformState(
         timestamp=_T0,
-        host=bp.towedarray.HostState(state=platform_state, heading_rad=0.0),
+        host=bp.base.HostState(state=platform_state, heading_rad=0.0),
         array=bp.base.ArrayState(
             num_sensors=1,
             state_vector=np.zeros((3, 1)),
@@ -223,7 +191,7 @@ def test_platform_initialises_arrays_passed_to_its_constructor(bp) -> None:
 
     assert platform.arrays == (array,)
     assert array.movement_controller is platform.movement_controller
-    assert len(array.towed_sensors) == 3
+    assert array.array.num_sensors == 3
     assert [state.timestamp for state in array.platform_history] == [_T0]
 
 
@@ -251,7 +219,7 @@ def test_unmounted_array_raises_clear_error(bp) -> None:
         num_sensors=2, cable_length_m=10.0, sensor_spacing_m=5.0, array_depth_m=5.0
     )
 
-    assert array.towed_sensors == [] and array.platform_history == []
+    assert array.platform_history == []
     with pytest.raises(ValueError, match="add_sensor"):
         _ = array.array
 
@@ -260,7 +228,7 @@ def test_mounting_creates_sensors_and_records_initial_state(bp) -> None:
     """Mounting should lay out every sensor and record the platform's current state."""
     _, array = _make_mounted(bp, num_sensors=3)
 
-    assert len(array.towed_sensors) == 3
+    assert array.array.state_vector.shape == (3, 3)
     assert [state.timestamp for state in array.platform_history] == [_T0]
 
 
@@ -312,7 +280,7 @@ def test_initialise_uses_zero_velocity_fallback_heading(bp) -> None:
     """A stationary platform lays the array out along -x."""
     _, array = _make_mounted(bp, num_sensors=1, platform_kwargs={"velocity_x": 0.0})
 
-    np.testing.assert_allclose(array.towed_sensors[0].state.state_vector[0, 0], -10.0)
+    np.testing.assert_allclose(array.sensors[0].state.state_vector[0, 0], -10.0)
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +315,7 @@ def test_move_advances_platform_and_sensors_and_records_state(bp) -> None:
 
     assert [state.timestamp for state in array.platform_history] == [_T0, _T1]
     assert array.platform_history[1].host.state.state_vector[0, 0] == 5.0
-    assert all(sensor.state.timestamp == _T1 for sensor in array.towed_sensors)
+    assert all(sensor.state.timestamp == _T1 for sensor in array.sensors)
 
 
 def test_get_platform_state_at_returns_matching_state_or_none(bp) -> None:
@@ -430,7 +398,7 @@ def test_reference_sensor_and_axis(bp) -> None:
     _, array = _make_mounted(bp, num_sensors=3, reference_sensor_idx=2)
 
     state = array.array
-    reference = array.towed_sensors[2].state.state_vector
+    reference = array.sensors[2].state.state_vector
     np.testing.assert_array_equal(state.ref_state_vector, reference)
     np.testing.assert_allclose(state.axis.ravel(), [1.0, 0.0, 0.0])
     assert state.num_sensors == 3
@@ -455,12 +423,12 @@ def test_array_with_no_sensors_has_empty_lookups(bp) -> None:
     assert array.sensor_paths == []
 
 
-def test_sensor_paths_returns_empty_array_for_sensor_with_no_states(bp) -> None:
-    """A sensor whose history has been cleared gives an empty (0, 3) path."""
-    _, array = _make_mounted(bp, num_sensors=1)
-    array.towed_sensors[0].states.clear()
+def test_sensor_paths_are_empty_when_no_state_is_captured(bp) -> None:
+    """With the captured history cleared, every sensor's path is an empty (0, 3) array."""
+    _, array = _make_mounted(bp, num_sensors=2)
+    array.platform_history.clear()
 
-    assert array.sensor_paths[0].shape == (0, 3)
+    assert [path.shape for path in array.sensor_paths] == [(0, 3), (0, 3)]
 
 
 # ---------------------------------------------------------------------------
@@ -639,15 +607,15 @@ def test_bending_cable_brings_the_array_onto_the_new_course_sooner(bp) -> None:
     assert errors["rigid"] > 10.0
 
 
-def test_tow_cable_node_on_its_leader_uses_the_default_direction(bp) -> None:
-    """A node that coincides with its leader falls back to the follower models' direction."""
-    cable = bp.towedarray._TowCable(cable_length_m=8.0, num_links=2, array_depth_m=0.0)
-    cable.nodes[0] = [10.0, 5.0, 0.0]
+def test_sensors_keep_their_spacing_through_a_turn(bp) -> None:
+    """Behind a bending cable, every sensor stays sensor_spacing_m from the one ahead."""
+    platform = _turning_platform(bp)
+    array = _mount(bp, platform, num_sensors=8, cable_segment_length_m=10.0)
 
-    cable.follow(StateVector([10.0, 5.0, 0.0]))
-
-    np.testing.assert_allclose(cable.nodes[0], [14.0, 5.0, 0.0])
-    np.testing.assert_allclose(cable.position.ravel(), [14.0, 5.0, 0.0])
+    for step in range(1, 61):
+        platform.move(_T0 + timedelta(seconds=step))
+        spacing = np.linalg.norm(np.diff(array.array.state_vector, axis=1), axis=0)
+        np.testing.assert_allclose(spacing, 5.0, atol=1e-9)
 
 
 def test_bending_cable_too_short_for_the_depth_is_rejected(bp) -> None:

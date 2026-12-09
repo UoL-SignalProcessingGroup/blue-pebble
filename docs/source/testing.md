@@ -211,14 +211,15 @@ pytest --collect-only -q
 
 These run against the real Stone Soup platform and mounting classes.
 
-- follower geometry for overlapping and separated sensor states
-- horizontal offset handling and depth consistency
+- the tow chain: each point stopping one link short of the point ahead, the fallback direction
+  for a point on top of it, a link's horizontal reach from its length and drop, a link no longer
+  than its drop hanging straight down, and the sensor spacing after the cable
 - sonar platform depth, mounting arrays and the move cascade to them
 - array mounting, sensor layout, `mounting_offset` as the tow point, state capture and heading
   wrapping at ±π
 - platform and sensor path retrieval
-- the bending tow cable: link count and layout, depth, link lengths through a turn, following the
-  platform's track, and settling onto a new course sooner than a rigid cable
+- the bending tow cable: link count and layout, depth, link and sensor spacing through a turn,
+  following the platform's track, and settling onto a new course sooner than a rigid cable
 - the towed array's forward axis and baffle gains
 
 `tests/test_bowarray.py`, `tests/test_flankarray.py`, `tests/test_sonobuoy.py`
@@ -234,6 +235,14 @@ These run against the real Stone Soup platform and mounting classes.
 - sensor spacing checks (touching sensors, grating-lobe limit)
 - `RigidArray`'s reference point matching Stone Soup's own mounted position, and the heading of a
   fixed platform
+
+`tests/test_hydrophone.py`
+
+- a hydrophone before it joins an array: no position or history, and refusing a second array
+- each array's `sensors`: one hydrophone per sensor, the same list on every access, and each
+  position the sensor's column of the array state, for a towed and a surveyed array
+- a sensor's history following a towed array's captured states, skipping times before mounting,
+  and a rigid array's sensor moving with the platform
 
 ### Benchmarks
 

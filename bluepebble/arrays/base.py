@@ -11,10 +11,12 @@ from stonesoup.movable.movable import _get_rotation_matrix
 from stonesoup.sensor.base import PlatformMountable
 from stonesoup.types.angle import mod_bearing
 from stonesoup.types.array import StateVector, StateVectors
+from stonesoup.types.state import State
+
+from .hydrophone import Hydrophone
 
 if TYPE_CHECKING:
     from stonesoup.movable.movable import Movable
-    from stonesoup.types.state import State
 
 FloatArray: TypeAlias = NDArray[np.float64]
 
@@ -124,7 +126,6 @@ class ArrayState:
         return float(self.sensor_gains(direction).mean())
 
 
-
 @dataclass
 class HostState:
     """A container for the platform's state.
@@ -206,13 +207,15 @@ def _check_sensor_spacing(
             f"{NOMINAL_SOUND_SPEED_MPS}m/s sound speed."
         )
 
+
 class SensorArray(PlatformMountable):
     """An array of sensors mounted on or towed behind a platform.
 
     Arrays use Stone Soup's mounting: mount one with the platform's ``add_sensor``, and it
     shares the platform's :attr:`movement_controller` and takes its ``mounting_offset`` and
-    ``rotation_offset`` relative to the platform's reference point and direction of motion. The
-    sensors are the array's elements, described by :class:`ArrayState`.
+    ``rotation_offset`` relative to the platform's reference point and direction of motion. Each
+    sensor is a :class:`~bluepebble.arrays.Hydrophone` that the array positions; all their
+    positions at one instant are an :class:`ArrayState`.
 
     Subclasses implement :attr:`array` and :meth:`get_platform_state_at`. Arrays whose sensors
     have their own dynamics (e.g. a towed array) also override :meth:`_on_mounted` and
@@ -234,11 +237,29 @@ class SensorArray(PlatformMountable):
         # Stone Soup's mounting maths needs a column vector; a plain list would broadcast.
         if self.mounting_offset is not None and not isinstance(self.mounting_offset, StateVector):
             self.mounting_offset = StateVector(self.mounting_offset)
+        self._sensors: list[Hydrophone] | None = None
 
     @property
     def num_sensors(self) -> int:
         """Return the number of sensors. Must be overridden by subclasses."""
         raise NotImplementedError
+
+    @property
+    def sensors(self) -> list[Hydrophone]:
+        """Return the array's hydrophones, in sensor order.
+
+        Returns
+        -------
+        list[Hydrophone]
+            One hydrophone per sensor, each positioned by this array.
+
+        """
+        if self._sensors is None:
+            sensors = [Hydrophone() for _ in range(self.num_sensors)]
+            for index, sensor in enumerate(sensors):
+                sensor._attach(self, index)
+            self._sensors = sensors
+        return self._sensors
 
     @property
     def array(self) -> ArrayState:
@@ -255,8 +276,7 @@ class SensorArray(PlatformMountable):
         controller = self.movement_controller
         if controller is None:
             raise ValueError(
-                f"{type(self).__name__} is not mounted; mount it with platform.add_sensor() "
-                "first."
+                f"{type(self).__name__} is not mounted; mount it with platform.add_sensor() first."
             )
         return controller
 
@@ -324,6 +344,21 @@ class SensorArray(PlatformMountable):
             if state.timestamp == timestamp:
                 return state
         return None
+
+    def _sensor_position(self, index: int) -> StateVector:
+        """Return sensor ``index``'s current world-frame position, shape ``(3, 1)``."""
+        return StateVector(self.array.state_vector[:, index])
+
+    def _sensor_states(self, index: int) -> list[State]:
+        """Return sensor ``index``'s state at every timestamp the array has a state for."""
+        states = []
+        for platform_state in self._controller.states:
+            timestamp = platform_state.timestamp
+            array_state = self.get_platform_state_at(timestamp)
+            if array_state is not None:
+                position = StateVector(array_state.array.state_vector[:, index])
+                states.append(State(position, timestamp=timestamp))
+        return states
 
     def _on_mounted(self, platform: object) -> None:
         """Handle having just been mounted on ``platform``. No-op by default.
