@@ -7,9 +7,6 @@ import bluepebble
 import bluepebble._seed as _seed_module
 from bluepebble._seed import _spawn_rng, get_rng, set_seed
 
-# The Reverb tests exercise the deprecated effects on purpose; they go when the effects do.
-pytestmark = pytest.mark.filterwarnings("ignore:.*signal effects are removed:DeprecationWarning")
-
 
 @pytest.fixture(autouse=True)
 def reset_global_seed():
@@ -284,60 +281,6 @@ def test_synthetic_anthropogenic_independent_from_white_noise():
 
 
 # ---------------------------------------------------------------------------
-# Reverb integration
-# ---------------------------------------------------------------------------
-
-
-def test_reverb_first_apply_reproducible_with_global_seed():
-    """The first Reverb.apply() call produces the same output across runs with the same seed."""
-    from bluepebble.signal.effects import Reverb  # noqa: PLC0415
-
-    dry = (np.ones((2, 100)) + 1j * np.zeros((2, 100))).astype(complex)
-
-    set_seed(42)
-    reverb = Reverb(duration_s=0.05, wet_dry_mix=0.5)
-    out_a = reverb.apply(dry, sampling_rate_hz=1000)
-
-    _seed_module._seed_sequence = None
-    _seed_module._global_rng = None
-
-    set_seed(42)
-    reverb = Reverb(duration_s=0.05, wet_dry_mix=0.5)
-    out_b = reverb.apply(dry, sampling_rate_hz=1000)
-
-    np.testing.assert_array_equal(out_a, out_b)
-
-
-def test_reverb_successive_calls_differ_with_global_seed():
-    """Successive Reverb.apply() calls spawn different children, giving different IRs."""
-    from bluepebble.signal.effects import Reverb  # noqa: PLC0415
-
-    dry = (np.ones((1, 100)) + 1j * np.zeros((1, 100))).astype(complex)
-
-    set_seed(42)
-    reverb = Reverb(duration_s=0.05, wet_dry_mix=0.5)
-    out_first = reverb.apply(dry, sampling_rate_hz=1000)
-    out_second = reverb.apply(dry, sampling_rate_hz=1000)
-
-    assert not np.array_equal(out_first, out_second)
-
-
-def test_reverb_explicit_seed_unaffected_by_global_seed():
-    """An explicit seed on Reverb overrides the global seed and gives identical calls."""
-    from bluepebble.signal.effects import Reverb  # noqa: PLC0415
-
-    dry = (np.ones((1, 100)) + 1j * np.zeros((1, 100))).astype(complex)
-
-    set_seed(42)
-    reverb = Reverb(duration_s=0.05, wet_dry_mix=0.5, seed=7)
-    out_a = reverb.apply(dry, sampling_rate_hz=1000)
-    out_b = reverb.apply(dry, sampling_rate_hz=1000)
-
-    # With an explicit seed the IR is recreated identically every call.
-    np.testing.assert_array_equal(out_a, out_b)
-
-
-# ---------------------------------------------------------------------------
 # get_rng independence from signal streams
 # ---------------------------------------------------------------------------
 
@@ -372,10 +315,7 @@ def test_get_rng_draws_do_not_affect_signal_rng_stream():
 def test_mixed_signal_types_all_reproducible_from_single_set_seed():
     """A full set_seed() call makes all seeded signal types reproduce identically."""
     from bluepebble.signal.anthropogenic import SyntheticAnthropogenicSignal  # noqa: PLC0415
-    from bluepebble.signal.effects import Reverb  # noqa: PLC0415
     from bluepebble.signal.random import ColouredNoiseSignal, WhiteNoiseSignal  # noqa: PLC0415
-
-    dry = (np.ones((1, 50)) + 1j * np.zeros((1, 50))).astype(complex)
 
     def _run():
         set_seed(99)
@@ -389,12 +329,10 @@ def test_mixed_signal_types_all_reproducible_from_single_set_seed():
             frame_len=50,
             hop_factor=4,
         )
-        reverb = Reverb(duration_s=0.01, wet_dry_mix=0.3)
         return (
             white.generate(num_sensors=1),
             coloured.generate(num_sensors=1),
             synth._rng.uniform(),
-            reverb.apply(dry, sampling_rate_hz=1000),
         )
 
     _seed_module._seed_sequence = None
@@ -408,7 +346,6 @@ def test_mixed_signal_types_all_reproducible_from_single_set_seed():
     np.testing.assert_array_equal(run_a[0], run_b[0])
     np.testing.assert_array_equal(run_a[1], run_b[1])
     assert run_a[2] == run_b[2]
-    np.testing.assert_array_equal(run_a[3], run_b[3])
 
 
 # ---------------------------------------------------------------------------

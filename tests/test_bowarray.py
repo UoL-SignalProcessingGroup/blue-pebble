@@ -317,23 +317,14 @@ def test_mixed_up_shape_properties_raise(bp, make, overrides, match) -> None:
         make(bp, **overrides)
 
 
-def test_legacy_positional_arguments_warn_and_keep_their_meaning(bp) -> None:
-    """Three or more positional arguments are read in the order BowArray took up to 0.7.0."""
-    with pytest.warns(DeprecationWarning, match="by keyword"):
-        bow = bp.BowArray(2.0, np.radians(60.0), np.radians(10.0), 0.3, 0.1, 2000.0)
-
-    assert bow.elevation_extent_rad == np.radians(10.0)
-    assert (bow.sensor_spacing_m, bow.sensor_size_m, bow.freq_max_hz) == (0.3, 0.1, 2000.0)
-    assert bow.num_sensors == 14
-
-    with pytest.raises(TypeError, match="multiple values for elevation_extent_rad"):
-        bp.BowArray(2.0, np.radians(60.0), np.radians(10.0), elevation_extent_rad=0.2)
-    with pytest.raises(TypeError, match="at most 10 positional"):
-        bp.BowArray(*range(11))
+def test_more_than_two_positional_arguments_are_refused(bp) -> None:
+    """A third positional argument would land on a different property than up to 0.7.0."""
+    with pytest.raises(TypeError, match="at most 2 positional"):
+        bp.BowArray(2.0, np.radians(60.0), np.radians(10.0), 0.3, 0.1, 2000.0)
 
 
 def test_two_positional_arguments_do_not_warn(bp) -> None:
-    """The radius and azimuth extent kept their positions, so passing them is not deprecated."""
+    """The radius and azimuth extent can still be passed positionally, without a warning."""
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         bow = bp.BowArray(

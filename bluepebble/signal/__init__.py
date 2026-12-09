@@ -15,7 +15,6 @@ from .biological import (
     BiologicalSignal,
     LognormalAmplitudes,
     SnappingShrimpColonySignal,
-    snap_rate_from_temperature,
 )
 from .random import ColouredNoiseSignal, RandomSignal, WhiteNoiseSignal
 from .utils import analytic_signal, apply_fade_in, apply_fade_out, compute_stft, inverse_stft
@@ -31,7 +30,6 @@ __all__ = [
     "LognormalAmplitudes",
     "BiologicalSignal",
     "SnappingShrimpColonySignal",
-    "snap_rate_from_temperature",
     "RandomSignal",
     "WhiteNoiseSignal",
     "ColouredNoiseSignal",

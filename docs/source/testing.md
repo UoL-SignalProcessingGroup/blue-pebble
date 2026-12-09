@@ -32,9 +32,8 @@ pytest --collect-only -q
 - STFT utilities, inverse-STFT round-trip behaviour and fade helpers
 - `analytic_signal`: no negative-frequency power for even and odd lengths, a cosine against its
   complex exponential, the real part and RMS kept, and the documented loss at 0 Hz
-- source waveform padding, truncation and shape checks, and the deprecated
-  `BiologicalSignal.generate`'s validation and attenuation/delay branches
-- ambient-noise helpers and the deprecated effects
+- source waveform padding, truncation and shape checks
+- ambient-noise helpers
 - anthropogenic source synthesis from each source's metadata, and the removed constructor arguments
   raising an error that points to metadata
 - the ship sources as one-sided waveforms: no negative-frequency power for even and odd
@@ -42,12 +41,11 @@ pytest --collect-only -q
   within its bandwidth against the Gaussian filter's closed form, noise slope and band edges,
   tonal phase as a rotation of the complex envelope, the recorded ship's real part against
   the recording, and tonals or noise ranges outside the sampled band rejected
-- biological signal generation, call template construction and the deprecated snapping shrimp
-  models, and the whale and deprecated shrimp base signals as one-sided waveforms with the RMS
-  of their real pressure
+- whale call templates and call sequences, and the whale's base signal as a one-sided waveform
+  with the RMS of its real pressure
 - the snapping shrimp colony: median window level against the requested level, the
   unit-energy snap, a snap's real part against its Butterworth pulse, no negative-frequency
-  power, band power, Poisson snap counts, the snap-rate fit and parameter checks
+  power, band power, Poisson snap counts and parameter checks
 - active pulses: CW tone, level and phase; LFM sweep, edge taper and configuration checks
 - baseband pulses against the passband pulse mixed down by its carrier, and the baseband
   sampling-rate checks
@@ -187,8 +185,7 @@ pytest --collect-only -q
 
 - a biological source through the STFT, fractional-delay and discrete simulators: beamformed peak
   at its true bearing, spherical spreading with range, and arrival order across the array
-- the shared source lifecycle (`compute_stft`, `reset`), and the deprecation warnings of
-  `BiologicalSignal.generate` and the effects
+- the shared source lifecycle (`compute_stft`, `reset`)
 - a snapping shrimp colony's bearing and median scan level against spherical spreading, and a
   colony sharing an STFT run with a synthetic ship: each at its own bearing, signals adding
   exactly and powers adding to within the sources' correlation
@@ -233,8 +230,8 @@ These run against the real Stone Soup platform and mounting classes.
 - bow dome layout on its sphere, mounting depth, forward-facing normals, axis and history through
   a turn
 - cylindrical bow layout against a 440-sensor check case, a sector as a subset of the full ring,
-  outward normals, baffling of the staves facing away from a contact, the pitch checks, and the
-  deprecated positional arguments
+  outward normals, baffling of the staves facing away from a contact, the pitch checks, and
+  more than two positional arguments refused
 - flank panels per side: rotation offset, outward normals, grid layout and reference, the
   bow-to-tow-point fit check, and configuration errors
 - sonobuoy hydrophone position and depth sign, and `SingleSensorArray` on a plain Stone Soup platform
