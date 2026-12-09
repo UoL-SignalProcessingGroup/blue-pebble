@@ -1,6 +1,5 @@
 """Defines a bow array: sensors on a platform's bow, on a spherical dome or a cylinder."""
 
-import warnings
 from typing import Literal
 
 import numpy as np
@@ -8,48 +7,11 @@ from stonesoup.base import Property
 
 from .base import FloatArray, RigidArray, _check_sensor_spacing
 
-# Positional order of BowArray's arguments up to 0.7.0. Stone Soup moves properties with a
-# default after those without, so giving ``elevation_extent_rad`` a default moved it past
-# ``freq_max_hz``. Calls with three or more positional arguments are still read in this order,
-# with a DeprecationWarning; remove no earlier than the release after the one that first warns.
-_LEGACY_POSITIONAL_ORDER = (
-    "dome_radius_m",
-    "azimuth_extent_rad",
-    "elevation_extent_rad",
-    "sensor_spacing_m",
-    "sensor_size_m",
-    "freq_max_hz",
-    "rotation_offset",
-    "mounting_offset",
-    "movement_controller",
-    "baffle_attenuation_db",
-)
-
 _SHAPES = ("spherical", "cylindrical")
 
 # Keeps a stave on the edge of a sector, and a length that is a whole number of spacings,
 # from falling on the wrong side of a comparison through rounding.
 _TOLERANCE = 1e-9
-
-
-def _legacy_keywords(args: tuple[object, ...], kwargs: dict[str, object]) -> dict[str, object]:
-    """Map positional arguments given in the 0.7.0 order to keywords, with a warning."""
-    if len(args) > len(_LEGACY_POSITIONAL_ORDER):
-        raise TypeError(
-            f"BowArray takes at most {len(_LEGACY_POSITIONAL_ORDER)} positional arguments "
-            f"({len(args)} given)."
-        )
-    positional = dict(zip(_LEGACY_POSITIONAL_ORDER, args, strict=False))
-    repeated = sorted(positional.keys() & kwargs.keys())
-    if repeated:
-        raise TypeError(f"BowArray got multiple values for {', '.join(repeated)}.")
-    warnings.warn(
-        "Passing BowArray arguments after azimuth_extent_rad positionally is deprecated; "
-        "pass them by keyword.",
-        DeprecationWarning,
-        stacklevel=3,
-    )
-    return {**positional, **kwargs}
 
 
 def _dome_sensor_offsets(
@@ -285,15 +247,19 @@ class BowArray(RigidArray):
         Parameters
         ----------
         *args : tuple
-            Positional arguments passed to the superclass. Pass at most ``dome_radius_m`` and
-            ``azimuth_extent_rad`` this way; more are deprecated and read in the order
-            ``BowArray`` took them up to 0.7.0.
+            Positional arguments passed to the superclass: at most ``dome_radius_m`` and
+            ``azimuth_extent_rad``.
         **kwargs : dict
             Keyword arguments passed to the superclass.
 
         """
+        # Up to 0.7.0 elevation_extent_rad came third; Stone Soup now reads a third positional
+        # argument as sensor_spacing_m, so refuse it rather than build the wrong array.
         if len(args) > 2:
-            args, kwargs = (), _legacy_keywords(args, kwargs)
+            raise TypeError(
+                "BowArray takes at most 2 positional arguments (dome_radius_m and "
+                f"azimuth_extent_rad), {len(args)} given; pass the rest by keyword."
+            )
         super().__init__(*args, **kwargs)
         if self.shape == "spherical":
             self._lay_out_dome()

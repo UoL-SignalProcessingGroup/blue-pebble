@@ -37,20 +37,12 @@ def bp():
         AlphaStableAmplitudes,
         LognormalAmplitudes,
         SnappingShrimpColonySignal,
-        snap_rate_from_temperature,
-    )
-    from bluepebble.signal.biological import (
-        DiffuseSnappingShrimpSignal,
-        PointSourceSnappingShrimpSignal,
     )
 
     yield SimpleNamespace(
-        DiffuseSnappingShrimpSignal=DiffuseSnappingShrimpSignal,
-        PointSourceSnappingShrimpSignal=PointSourceSnappingShrimpSignal,
         AlphaStableAmplitudes=AlphaStableAmplitudes,
         LognormalAmplitudes=LognormalAmplitudes,
         SnappingShrimpColonySignal=SnappingShrimpColonySignal,
-        snap_rate_from_temperature=snap_rate_from_temperature,
     )
     restore_real_bluepebble_imports(snapshot)
 
@@ -82,16 +74,6 @@ def _negative_bin_fraction(waveform):
     """Return the share of a waveform's power in the bins ``fftfreq`` labels negative."""
     power = np.abs(np.fft.fft(waveform)) ** 2
     return power[np.fft.fftfreq(waveform.size) < 0].sum() / power.sum()
-
-
-def test_snap_rate_fit_gives_34_snaps_per_second_at_20_degrees(bp):
-    """(137 * 20 - 685) / 60 = 34.25 snaps per second, and none at or below 5 degrees."""
-    with pytest.warns(DeprecationWarning, match="snap_rate_from_temperature"):
-        assert bp.snap_rate_from_temperature(20.0) == pytest.approx(34.25)
-    with pytest.warns(DeprecationWarning):
-        assert bp.snap_rate_from_temperature(5.0) == 0.0
-    with pytest.warns(DeprecationWarning):
-        assert bp.snap_rate_from_temperature(0.0) == 0.0
 
 
 def test_default_alpha_lies_in_the_measured_range(bp):
@@ -437,15 +419,3 @@ def test_invalid_parameters_are_rejected_at_construction(bp, kwargs, message):
     """Each bad parameter raises a ValueError that names it."""
     with pytest.raises(ValueError, match=message):
         _colony(bp, **kwargs)
-
-
-def test_old_shrimp_classes_are_deprecated_in_favour_of_the_colony(bp):
-    """Both old classes warn on construction and name the replacement."""
-    with pytest.warns(DeprecationWarning, match="use SnappingShrimpColonySignal instead"):
-        bp.PointSourceSnappingShrimpSignal(
-            temperature_celsius=20.0, duration_s=0.1, sampling_rate_hz=48_000
-        )
-    with pytest.warns(DeprecationWarning, match="not spatially diffuse"):
-        bp.DiffuseSnappingShrimpSignal(
-            temperature_celsius=20.0, duration_s=0.1, sampling_rate_hz=48_000, ssp=None
-        )

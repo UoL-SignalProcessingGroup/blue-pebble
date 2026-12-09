@@ -51,7 +51,6 @@ def bp():
         SyntheticAnthropogenicSignal,
         analytic_signal,
     )
-    from bluepebble.signal.effects import Effect, Reverb
     from bluepebble.sigproc import DelayAndSumBeamformer, SteeringCalculator
     from bluepebble.simulator import (
         ContinuousFractionalDelayPassiveSonarArraySimulator,
@@ -82,9 +81,7 @@ def bp():
         BiologicalSignal=BiologicalSignal,
         Constant=Constant,
         DelayAndSumBeamformer=DelayAndSumBeamformer,
-        Effect=Effect,
         Line=Line,
-        Reverb=Reverb,
         SnappingShrimpColonySignal=SnappingShrimpColonySignal,
         SonarPlatform=SonarPlatform,
         SourceSignal=SourceSignal,
@@ -253,35 +250,6 @@ def test_compute_stft_needs_a_reset_and_then_draws_a_new_realisation(bp):
     model.reset()
     model.compute_stft(state)
     assert not np.array_equal(model.get_source_signal(), first)
-
-
-def test_generate_and_apply_propagation_are_deprecated_but_still_work(bp):
-    """Both warn and name the simulators; 20 dB of loss still scales the waveform by 0.1."""
-    model = _source(bp)
-    state = _stationary_path(2000.0, 90.0)[0]
-    waveform = np.arange(8, dtype=np.complex128)
-
-    with pytest.warns(DeprecationWarning, match="simulator's signal_models"):
-        propagated = model._apply_propagation(waveform, np.zeros(2), 20.0, 0.0)
-    np.testing.assert_allclose(propagated, np.tile(0.1 * waveform, (2, 1)), atol=1e-12)
-
-    with pytest.warns(DeprecationWarning, match=r"generate\(\) is deprecated") as record:
-        generated = model.generate(state, np.zeros(2), 0.0, 0.0)
-    assert len(record) == 1
-    assert generated.shape == (2, model.num_samples)
-
-
-def test_effects_are_deprecated(bp):
-    """Building an effect warns, whether it is ``Reverb`` or a user's own subclass."""
-
-    class Doubler(bp.Effect):
-        def apply(self, signals, sampling_rate_hz):
-            return 2.0 * signals
-
-    with pytest.warns(DeprecationWarning, match="Reverb is deprecated"):
-        bp.Reverb(duration_s=0.1)
-    with pytest.warns(DeprecationWarning, match="Doubler is deprecated"):
-        Doubler()
 
 
 def _colony(bp, num_steps=NUM_STEPS, seed=2):
