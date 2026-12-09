@@ -12,6 +12,7 @@ from .discrete import (
     DiscretePassiveSonarArraySimulator,
 )
 from .modal import ContinuousModalPassiveSonarArraySimulator, ModalKnots
+from .recorded import RecordedPassiveSonarArraySimulator
 
 __all__ = [
     "ActiveSonarSimulator",
@@ -24,4 +25,5 @@ __all__ = [
     "ChannelHistory",
     "ContinuousModalPassiveSonarArraySimulator",
     "ModalKnots",
+    "RecordedPassiveSonarArraySimulator",
 ]
