@@ -547,12 +547,31 @@ class _CFARDetectorBase(DetectionAlgorithm, ABC):
         """Per-bearing local noise floor estimate."""
         ...
 
-    def _power_and_noise(self, data: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
-        # Power per beam, integrated (incoherently) across looks/frames by their mean or median.
+    def integrated_power(self, data: ArrayLike) -> np.ndarray:
+        """Power per beam, integrated across a timestep's frames.
+
+        The frames are combined incoherently by their mean or median, as ``frame_integration``
+        sets. This is the profile the threshold is applied to, before it is normalised by the
+        local noise floor.
+
+        Parameters
+        ----------
+        data : ArrayLike
+            Beamformer output, with shape ``(num_beams, num_frames)``.
+
+        Returns
+        -------
+        np.ndarray
+            Linear power per beam, with shape ``(num_beams,)``.
+
+        """
         # See _directional_power for why this isn't simply |data|**2.
         data_array = _as_beamformed_2d(data)
         integrate = _FRAME_INTEGRATIONS[self.frame_integration]
-        directional_power = integrate(_directional_power(data_array), axis=1)
+        return integrate(_directional_power(data_array), axis=1)
+
+    def _power_and_noise(self, data: ArrayLike) -> tuple[np.ndarray, np.ndarray]:
+        directional_power = self.integrated_power(data)
         noise_estimate = self._local_noise_floor(directional_power)
         return directional_power, noise_estimate
 

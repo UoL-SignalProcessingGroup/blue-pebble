@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -360,3 +361,36 @@ def test_multiband_rejects_the_removed_fixed_grid(monkeypatch) -> None:
             sensor_data_gen=_two_band_source(),
             steering_azimuths_rad=BEARINGS_RAD,
         )
+
+
+def test_each_band_interpolates_its_bearings_only_if_asked(monkeypatch) -> None:
+    """interpolate_bearing is per band: one band reports the fitted peak, the other the centre."""
+    passive = _load_passive_detector_module(monkeypatch)
+    algorithms = sys.modules["bluepebble.detector.algorithms"]
+    spacing = 0.05
+    bearings = spacing * np.arange(24.0)
+    index = np.arange(24.0)
+    # A mainlobe that is a parabola in dB, peaking 0.3 of a beam above beam 11, in both bands.
+    lobe = (10.0 ** (-3.0 * ((index - 11.3) / 1.5) ** 2 / 10.0))[:, np.newaxis]
+    sensor_data = SimpleNamespace(
+        beamformed_data=np.asarray([lobe, lobe], dtype=np.float64),
+        band_labels=["low", "high"],
+        timestamp=TIMESTAMP,
+        steering_bearings_rad=bearings,
+    )
+
+    def band(interpolate):
+        cfar = algorithms.CACFARDetector(
+            num_guard_cells=4, num_training_cells=4, threshold_factor=2.0, circular=False
+        )
+        return passive.BandDetector(detector=cfar, interpolate_bearing=interpolate)
+
+    detector = passive.MultibandPassiveSonarDetector(
+        band_detectors={"low": band(True), "high": band(False)},
+        sensor_data_gen=iter([(TIMESTAMP, [sensor_data])]),
+    )
+    ((_, detections),) = list(detector.detections_gen())
+    by_band = {d.metadata["band"]: float(d.state_vector[0, 0]) for d in detections}
+
+    assert by_band["low"] == pytest.approx(spacing * 11.3, abs=1e-9)
+    assert by_band["high"] == pytest.approx(bearings[11])
