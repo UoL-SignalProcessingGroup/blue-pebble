@@ -65,22 +65,11 @@ def _directional_power(data: ArrayLike) -> np.ndarray:
     return np.abs(data_array) ** 2 if np.iscomplexobj(data_array) else data_array
 
 
-# Parameters removed by the single-detector refactor, mapped to what replaces them.
-_REMOVED_DETECTOR_KWARGS = {
-    "mode": (
-        "Edge handling is set by the circular flag: circular=True wraps (a full 360-degree "
-        "bearing sweep), circular=False pads at the edges."
-    ),
-}
-
-
 def _as_beamformed_2d(data: ArrayLike) -> np.ndarray:
-    """Validate raw beamformed input, naming the pre-refactor call pattern when it appears.
+    """Validate raw beamformed input of shape ``(num_beams, num_frames)``.
 
-    Detectors consume raw ``(num_beams, num_frames)`` data and estimate their own noise
-    floor. Before the single-detector refactor they were handed a precomputed 1-D SNR map
-    instead, so a 1-D array here is nearly always a caller that has not migrated yet. Say
-    so directly, rather than failing later on a tuple unpack or a numpy axis error.
+    Detectors consume raw data and estimate their own noise floor. A wrong shape is reported
+    here, rather than later as a tuple unpack or a numpy axis error.
 
     A frame is one look within a single timestep, an STFT snapshot from that timestep's
     sample block, not a successive timestep. Detectors are called once per timestep and
@@ -112,9 +101,7 @@ def _as_beamformed_2d(data: ArrayLike) -> np.ndarray:
     if data_array.ndim == 1:
         raise ValueError(
             f"Expected raw beamformed data with shape (num_beams, num_frames), got a 1-D "
-            f"array of length {data_array.size}. CFAR detectors consume raw beamformed data "
-            f"and estimate their own local noise floor; they no longer take a precomputed "
-            f"SNR map as the old detection chain did. Pass data[:, None] for a single frame."
+            f"array of length {data_array.size}. Pass data[:, None] for a single frame."
         )
     raise ValueError(
         f"Expected raw beamformed data with shape (num_beams, num_frames), got a "
@@ -400,14 +387,6 @@ class _CFARDetectorBase(DetectionAlgorithm, ABC):
     )
 
     def __init__(self, *args: object, **kwargs: object) -> None:
-        # Caught before Stone Soup's Base sees them: an unknown kwarg there surfaces as
-        # "unexpected keyword argument", which names the mistake but not its replacement.
-        for removed, guidance in _REMOVED_DETECTOR_KWARGS.items():
-            if removed in kwargs:
-                raise TypeError(
-                    f"{removed} is no longer a parameter of {type(self).__name__}. {guidance}"
-                )
-
         super().__init__(*args, **kwargs)
 
         # A missing calibration is not checked here: NoiseCalibrator normally attaches it after
@@ -747,12 +726,6 @@ class OSCFARDetector(_CFARDetectorBase):
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Initialise the OS-CFAR detector with the given parameters."""
-        for removed in ("mc_trials", "rng"):
-            if removed in kwargs:
-                raise TypeError(
-                    f"{removed} was removed from OSCFARDetector in v0.6.0. Alpha is calibrated "
-                    "empirically (see noise_calibration), not by Monte Carlo."
-                )
         super().__init__(*args, **kwargs)
 
         self._check_rank()

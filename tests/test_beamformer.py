@@ -850,16 +850,6 @@ def test_steering_calculator_rejects_invalid_grid(monkeypatch, kwargs, match) ->
         beamformer.SteeringCalculator(ssp=ConstantSSP(1500.0), **settings)
 
 
-def test_steering_calculator_names_replacement_for_removed_azimuths(monkeypatch) -> None:
-    """The removed steering_azimuths_rad raises a TypeError that names its replacement."""
-    beamformer = _load_beamformer_module(monkeypatch)
-
-    with pytest.raises(TypeError, match="steering_sector_rad"):
-        beamformer.SteeringCalculator(
-            ssp=ConstantSSP(1500.0), steering_azimuths_rad=np.linspace(-1.0, 1.0, 5)
-        )
-
-
 @pytest.mark.parametrize(
     ("sector", "broadside_rad"),
     [

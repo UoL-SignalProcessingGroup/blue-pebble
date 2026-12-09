@@ -499,12 +499,6 @@ def test_copernicus_defaults_to_npl(monkeypatch, tmp_path) -> None:
     assert profile.equation_cls is ssp.NPL
 
 
-def test_removed_legacy_alias_names_its_replacement() -> None:
-    """Importing the alias removed in v0.6.0 says what replaces it."""
-    with pytest.raises(ImportError, match=r"CopernicusSoundSpeedProfile\(equation_cls=NPL\)"):
-        from bluepebble.models.environment import LeroyCopernicusSoundSpeedProfile  # noqa: F401
-
-
 def test_replacement_class_does_not_warn(monkeypatch, tmp_path) -> None:
     """The supported class must not emit the deprecation warning of its alias."""
     ssp = _load(monkeypatch, "copernicus_no_deprecation")
@@ -623,14 +617,6 @@ def test_analytic_profiles_keep_v040_positional_order(
 
     for name, value in expected.items():
         assert getattr(profile, name) == value
-
-
-def test_munk_points_the_removed_surface_speed_at_axis_speed() -> None:
-    """surface_speed was removed in v0.6.0; passing it names axis_speed."""
-    from bluepebble.models.environment import Munk
-
-    with pytest.raises(TypeError, match="axis_speed"):
-        Munk(surface_speed=1490.0)
 
 
 # ---------------------------------------------------------------------------

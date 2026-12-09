@@ -176,17 +176,6 @@ def test_synthetic_signal_rejects_negative_noise_amplitude(monkeypatch) -> None:
         _synthetic_model(anthropogenic_models).compute_stft(_source(noise_amplitude_upa=-1.0))
 
 
-@pytest.mark.parametrize(
-    "removed", ["tonal_bandwidth_hz", "noise_amplitude_upa", "noise_spectral_exponent"]
-)
-def test_removed_constructor_characteristics_point_to_metadata(monkeypatch, removed) -> None:
-    """Each removed constructor argument raises an error that names metadata as its home."""
-    _, anthropogenic_models, _ = _load_anthropogenic_modules(monkeypatch)
-
-    with pytest.raises(TypeError, match=rf"{removed} \(removed in v0\.8\.0\).*metadata"):
-        _synthetic_model(anthropogenic_models, **{removed: 1.0})
-
-
 def test_synthetic_signal_rejects_invalid_noise_variance_after_init(monkeypatch) -> None:
     """Generation should fail if noise variance becomes invalid after init."""
     _, anthropogenic_models, _ = _load_anthropogenic_modules(monkeypatch)

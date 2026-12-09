@@ -46,18 +46,6 @@ def _lazy_progress_bar(iterable: Iterable, desc: str, total: int | None) -> Iter
             bar.close()
 
 
-def _reject_removed_kwargs(detector_name: str, kwargs: dict[str, object]) -> None:
-    """Point callers of the removed fixed ``steering_azimuths_rad`` grid at its replacement."""
-    # Caught before Stone Soup's Base, whose "unexpected keyword argument" names the mistake but
-    # not its replacement.
-    if "steering_azimuths_rad" in kwargs:
-        raise TypeError(
-            f"steering_azimuths_rad was removed from {detector_name} in v0.6.0. Each scan's "
-            "bearings travel on the sensor data (PassiveSonarSensorData.steering_bearings_rad), "
-            "which the simulator fills in."
-        )
-
-
 def _scan_bearings(sensor_data: PassiveSonarSensorData) -> FloatArray:
     """Return a scan's beam bearings.
 
@@ -362,7 +350,6 @@ class PassiveSonarDetector(DetectionReader):
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Initialise the passive sonar detector."""
-        _reject_removed_kwargs(type(self).__name__, kwargs)
         super().__init__(*args, **kwargs)
         self._reported_snr_history: list[FloatArray] = []
         self._steering_bearings_history: list[FloatArray] = []
@@ -640,7 +627,6 @@ class MultibandPassiveSonarDetector(DetectionReader):
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Initialise the multiband detector."""
-        _reject_removed_kwargs(type(self).__name__, kwargs)
         super().__init__(*args, **kwargs)
         self._reported_snr_history: dict[str, list[FloatArray]] = defaultdict(list)
         self._steering_bearings_history: list[FloatArray] = []

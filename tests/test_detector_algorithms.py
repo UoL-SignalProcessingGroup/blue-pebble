@@ -161,19 +161,6 @@ def test_os_cfar_pd_single_look_increases_with_snr_linear(monkeypatch) -> None:
     assert pd_high > pd_low
 
 
-@pytest.mark.parametrize("keyword", [{"mc_trials": 1000}, {"rng": np.random.default_rng(0)}])
-def test_oscfar_detector_points_removed_monte_carlo_settings_at_noise_calibration(
-    monkeypatch, keyword
-) -> None:
-    """mc_trials and rng were removed in v0.6.0; passing one names what replaces it."""
-    algorithms, _calibration = _load_detector_algorithms_and_calibration(monkeypatch)
-
-    with pytest.raises(TypeError, match="noise_calibration"):
-        algorithms.OSCFARDetector(
-            num_guard_cells=0, num_training_cells=10, rank=15, target_pfa=0.01, **keyword
-        )
-
-
 def test_os_cfar_pd_mc_matches_single_look_closed_form(monkeypatch) -> None:
     """At num_frames=1 the Monte Carlo Pd should agree with the exact single-look Pd."""
     _algorithms, fluctuation_models = _load_fluctuation_models(monkeypatch)
@@ -1044,14 +1031,14 @@ def test_narrowband_target_lowers_pd_at_a_high_operating_point(monkeypatch) -> N
     assert tonal < band_filling
 
 
-def test_detect_rejects_a_precomputed_1d_snr_map_with_migration_guidance(monkeypatch) -> None:
-    """The pre-refactor call passed a 1-D SNR map; say so instead of failing on the unpack."""
+def test_detect_rejects_1d_input_naming_the_expected_shape(monkeypatch) -> None:
+    """1-D input is reported with its length and the single-frame fix, not a failed unpack."""
     algorithms = _load_detector_algorithms(monkeypatch)
     detector = algorithms.CACFARDetector(
         num_guard_cells=2, num_training_cells=8, target_pfa=1e-3
     )
 
-    with pytest.raises(ValueError, match="1-D array of length 64"):
+    with pytest.raises(ValueError, match=r"1-D array of length 64.*data\[:, None\]"):
         detector.detect(np.zeros(64))
 
 
@@ -1075,25 +1062,6 @@ def test_detect_rejects_banded_3d_input_pointing_at_the_multiband_detector(monke
 
     with pytest.raises(ValueError, match="MultibandPassiveSonarDetector"):
         detector.detect(np.zeros((2, 64, 4)))
-
-
-@pytest.mark.parametrize(
-    ("removed_kwarg", "value", "expected_guidance"),
-    [("mode", "wrap", "circular")],
-)
-def test_removed_detector_kwargs_name_their_replacement(
-    monkeypatch, removed_kwarg: str, value: object, expected_guidance: str
-) -> None:
-    """Stone Soup's Base reports these only as unexpected, without naming the replacement."""
-    algorithms = _load_detector_algorithms(monkeypatch)
-
-    with pytest.raises(TypeError, match=expected_guidance):
-        algorithms.CACFARDetector(
-            num_guard_cells=2,
-            num_training_cells=8,
-            target_pfa=1e-3,
-            **{removed_kwarg: value},
-        )
 
 
 def test_consolidation_is_on_by_default(monkeypatch) -> None:
