@@ -23,7 +23,7 @@ pytest --collect-only -q
 
 - public names exposed by `bluepebble`
 - lazy submodule import and caching through `__getattr__`
-- rejection of unknown attributes, and removed APIs raising an error that names their replacement
+- rejection of unknown attributes
 
 ### Signal models and utilities
 
@@ -34,8 +34,7 @@ pytest --collect-only -q
   complex exponential, the real part and RMS kept, and the documented loss at 0 Hz
 - source waveform padding, truncation and shape checks
 - ambient-noise helpers
-- anthropogenic source synthesis from each source's metadata, and the removed constructor arguments
-  raising an error that points to metadata
+- anthropogenic source synthesis from each source's metadata
 - the ship sources as one-sided waveforms: no negative-frequency power for even and odd
   lengths, complex RMS at the stated tonal, noise and recording levels, the tonal's power
   within its bandwidth against the Gaussian filter's closed form, noise slope and band edges,
@@ -208,8 +207,7 @@ pytest --collect-only -q
 
 ### Towed-array models
 
-`tests/test_towedarray_models.py`, `tests/test_arrays_base.py`,
-`tests/test_removed_towedarray_platform.py`
+`tests/test_towedarray_models.py`, `tests/test_arrays_base.py`
 
 These run against the real Stone Soup platform and mounting classes.
 
@@ -222,8 +220,6 @@ These run against the real Stone Soup platform and mounting classes.
 - the bending tow cable: link count and layout, depth, link lengths through a turn, following the
   platform's track, and settling onto a new course sooner than a rigid cable
 - the towed array's forward axis and baffle gains
-- the removed `TowedArrayPlatform` and simulator `platform=` argument raising an error that names
-  their replacement
 
 `tests/test_bowarray.py`, `tests/test_flankarray.py`, `tests/test_sonobuoy.py`
 

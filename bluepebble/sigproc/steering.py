@@ -29,15 +29,6 @@ STARBOARD: Final[tuple[float, float]] = (-np.pi, 0.0)
 #: Every direction, a ``steering_sector_rad`` for either frame.
 FULL_CIRCLE: Final[tuple[float, float]] = (-np.pi, np.pi)
 
-# Parameters removed when the grid moved into the calculator, mapped to what replaces them.
-_REMOVED_STEERING_KWARGS = {
-    "steering_azimuths_rad": (
-        "The calculator now builds its own grid: pass steering_sector_rad=(start, end), "
-        "num_beams and spacing, e.g. steering_sector_rad=(-np.pi, np.pi) for a full circle. "
-        "Read the grid back with steering_bearings()."
-    ),
-}
-
 
 def _wrap_to_pi(angles_rad: FloatArray) -> FloatArray:
     """Wrap angles into ``[-pi, pi)``, leaving values already in range bit-for-bit unchanged."""
@@ -224,8 +215,6 @@ class SteeringCalculator(Base):
 
         Raises
         ------
-        TypeError
-            If a removed parameter (``steering_azimuths_rad``) is passed.
         ValueError
             If the sector is empty or wider than a full circle, ``num_beams`` is below 2,
             ``spacing`` or ``frame`` is unknown, a sine-spaced sector is wider than a
@@ -234,14 +223,6 @@ class SteeringCalculator(Base):
             ``steering_elevation_rad`` is outside ``[-pi/2, pi/2]``.
 
         """
-        # Caught before Stone Soup's Base sees them: an unknown kwarg there surfaces as
-        # "unexpected keyword argument", which names the mistake but not its replacement.
-        for removed, guidance in _REMOVED_STEERING_KWARGS.items():
-            if removed in kwargs:
-                raise TypeError(
-                    f"{removed} is no longer a parameter of SteeringCalculator. {guidance}"
-                )
-
         super().__init__(*args, **kwargs)
 
         if len(self.steering_sector_rad) != 2:

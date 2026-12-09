@@ -431,28 +431,3 @@ class PassiveSonarArraySimulatorBase(_PassiveSensorDataSimulatorBase):
     propagation_model: AcousticPropagationModel = Property(
         doc="Acoustic propagation model",
     )
-
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        """Initialise, pointing callers of the removed ``platform`` at ``array``.
-
-        Parameters
-        ----------
-        *args : object
-            Positional arguments forwarded to ``SonarArraySimulatorBase``.
-        **kwargs : object
-            Keyword arguments forwarded to ``SonarArraySimulatorBase``.
-
-        Raises
-        ------
-        TypeError
-            If the removed ``platform`` argument is passed.
-
-        """
-        # Caught before Stone Soup's Base, whose "unexpected keyword argument" names the mistake
-        # but not its replacement.
-        if "platform" in kwargs:
-            raise TypeError(
-                f"{type(self).__name__}(platform=...) was removed in v0.8.0. Mount a "
-                "bluepebble.arrays.TowedArray on a SonarPlatform and pass the array as array=."
-            )
-        super().__init__(*args, **kwargs)

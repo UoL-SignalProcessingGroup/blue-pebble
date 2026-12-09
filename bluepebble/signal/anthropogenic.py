@@ -74,11 +74,6 @@ def _extract_tonal_metadata(
     )
 
 
-# Source characteristics that were SyntheticAnthropogenicSignal arguments before v0.8.0 and are
-# now read only from each source's metadata.
-_SOURCE_METADATA_KEYS = ("tonal_bandwidth_hz", "noise_amplitude_upa", "noise_spectral_exponent")
-
-
 class AnthropogenicSignal(SourceSignal, ABC):
     """Base class for anthropogenic (man-made) source models, such as ships.
 
@@ -220,23 +215,7 @@ class SyntheticAnthropogenicSignal(AnthropogenicSignal):
     )
 
     def __init__(self, *args: object, **kwargs: object) -> None:
-        """Initialise realistic ship signal generator.
-
-        Raises
-        ------
-        TypeError
-            If a removed source characteristic (``tonal_bandwidth_hz``, ``noise_amplitude_upa``
-            or ``noise_spectral_exponent``) is passed.
-
-        """
-        # Caught before Stone Soup's Base, whose "unexpected keyword argument" names the mistake
-        # but not its replacement.
-        removed = [key for key in _SOURCE_METADATA_KEYS if key in kwargs]
-        if removed:
-            raise TypeError(
-                f"SyntheticAnthropogenicSignal no longer takes {', '.join(removed)} (removed in "
-                "v0.8.0). Set them in each source's metadata instead, alongside the tonals."
-            )
+        """Initialise realistic ship signal generator."""
         super().__init__(*args, **kwargs)
         self._validate_noise_variance(self.noise_variance)
         self._rng = _spawn_rng(self.seed)

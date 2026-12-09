@@ -682,19 +682,6 @@ def test_steering_bearings_history_empty_before_any_detections(monkeypatch) -> N
     assert detector.steering_bearings_history.shape == (0,)
 
 
-def test_removed_fixed_grid_names_its_replacement(monkeypatch) -> None:
-    """steering_azimuths_rad was removed in v0.6.0; bearings come from the sensor data."""
-    passive = _load_passive_detector_module(monkeypatch)
-    timestamp = datetime(2026, 1, 1, 12, 0, 0)
-
-    with pytest.raises(TypeError, match="PassiveSonarDetector.*steering_bearings_rad"):
-        passive.PassiveSonarDetector(
-            detector=_one_beam_zero_detector(),
-            sensor_data_gen=iter([(timestamp, [])]),
-            steering_azimuths_rad=np.array([0.4]),
-        )
-
-
 def test_detections_gen_raises_when_beams_have_no_bearings(monkeypatch) -> None:
     """Without bearings on the data or a fixed grid, detections cannot be placed."""
     passive = _load_passive_detector_module(monkeypatch)

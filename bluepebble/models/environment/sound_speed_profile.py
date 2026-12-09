@@ -826,17 +826,6 @@ class Munk(SoundSpeedProfile):
         doc="Sound speed at the channel axis (1300 m), the profile's minimum, in m/s.",
     )
 
-    def __init__(self, *args, **kwargs) -> None:
-        """Initialise, pointing callers of the removed ``surface_speed`` at ``axis_speed``."""
-        # Caught before Stone Soup's Base, whose "unexpected keyword argument" names the mistake
-        # but not its replacement.
-        if "surface_speed" in kwargs:
-            raise TypeError(
-                "Munk(surface_speed=...) was removed in v0.6.0; use axis_speed. It always set "
-                "the speed at the channel axis, not at the surface."
-            )
-        super().__init__(*args, **kwargs)
-
     def calculate(self, depth: DepthInput) -> SpeedOutput:
         """Calculate sound speed using the Munk equation.
 
