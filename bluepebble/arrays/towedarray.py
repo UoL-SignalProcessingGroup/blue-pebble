@@ -12,46 +12,55 @@ from stonesoup.types.state import State
 
 from .base import ArrayState, FloatArray, PlatformState, SensorArray
 
+# Largest spacing of the points TowedArray.cable_nodes returns, along the cable.
+_CABLE_NODE_SPACING_M = 10.0
+
 
 class _TowChain:
-    r"""A tow cable and the sensors behind it, as one chain of points.
+    r"""A tow cable and the sensors behind it, following the tow point's path.
 
-    The cable of length :math:`L` is divided into :math:`n` links of length
-    :math:`\ell = L / n`, whose :math:`n - 1` joints are the first points of the chain; the
-    sensors follow, the first at the end of the cable's last link. Each time the tow point
-    moves, every point in turn moves towards the new position of the point ahead of it (the
-    first towards the tow point) and stops one link short, in the horizontal plane:
+    The chain keeps the tow point's horizontal path as a polyline through its positions,
+    with the arc length :math:`s` along it. With the tow point at arc length :math:`s_0`,
+    sensor :math:`k` is on the path a distance :math:`d_k` behind it, at the array's depth:
 
     .. math::
 
-        \mathbf{p}_k' = \mathbf{p}_{k-1}' - h_k\,
-        \frac{\mathbf{p}_{k-1}' - \mathbf{p}_k}{\lVert \mathbf{p}_{k-1}' - \mathbf{p}_k \rVert},
-        \qquad
-        h_k = \begin{cases}
-            \sqrt{\ell^2 - \left(\frac{z_0 - z_a}{n}\right)^2} & k < n, \\
-            s & k \ge n,
-        \end{cases}
+        \mathbf{p}_k = \left(\mathbf{r}(s_0 - d_k),\; z_a\right), \qquad
+        d_k = \sqrt{L^2 - (z_a - z_0)^2} + k\,\Delta,
 
-    where :math:`\mathbf{p}_{-1}'` is the tow point, :math:`z_0` its depth, :math:`z_a` the
-    array's depth and :math:`s` the sensor spacing. :math:`h_k` is zero when a link is shorter
-    than its drop. A point on top of the point ahead of it takes the direction to it as
-    :math:`-x`. A cable of one link (:math:`n = 1`) is rigid.
+    where :math:`\mathbf{r}(s)` is the path's horizontal position at arc length :math:`s`,
+    :math:`L` the cable's length, :math:`z_0` the tow point's depth, :math:`z_a` the
+    array's depth and :math:`\Delta` the sensor spacing. The square root is zero when the
+    cable is no longer than its drop.
+
+    This is the solution [GAB1]_ call "water pulley": "The simplified equation predicts
+    that transverse displacements propagate down the array at the tow speed with no damping
+    and this behavior is termed water pully motion" (p. 544), a solution "termed 'water
+    pulley' by Kennedy" (p. 546). It holds "For disturbances whose wavelengths are
+    comparable or greater than the length of the array" (p. 544).
 
     Assumptions
     -----------
+    - Every point of the cable and array follows the tow point's horizontal path, with no
+      damping.
     - The motion is kinematic: there is no drag, tension, inertia or buoyancy.
-    - The cable runs straight in depth, so joint :math:`k` is at depth
-      :math:`z_0 + (k/n)(z_a - z_0)`, and every sensor is at :math:`z_a`.
-    - Neither the links nor the sensor spacing stretch.
+    - The tow point's path changes slowly over the length of the array (long wavelengths,
+      as quoted above).
+    - The path is straight between the tow point's positions at successive moves, so a turn
+      is cut by chords, which shorten as the step does.
+    - Behind the oldest kept position the path runs straight on, along its first segment.
+    - The cable runs straight in depth from the tow point to the array, and every sensor is
+      at :math:`z_a`. A change of tow depth moves the whole cable at once.
+    - Neither the cable nor the sensor spacing stretches. Distances are measured along the
+      path, so on a curve neighbouring sensors are slightly closer than :math:`\Delta` in a
+      straight line.
 
-    Only the current positions are kept.
+    Only the path from the tow point back to the last sensor is kept.
 
     Parameters
     ----------
     cable_length_m : float
         Length of the cable in metres.
-    num_links : int
-        Number of links in the cable, at least 1.
     num_sensors : int
         Number of sensors.
     sensor_spacing_m : float
@@ -59,70 +68,109 @@ class _TowChain:
     array_depth_m : float
         Depth of the sensors.
 
+    References
+    ----------
+    .. [GAB1] Gray, D. A., Anderson, B. D. O. and Bitmead, R. R. "Towed array shape
+       estimation using Kalman filters - theoretical models." IEEE Journal of Oceanic
+       Engineering 18(4), 543-556, 1993.
+
     """
 
     def __init__(
         self,
         cable_length_m: float,
-        num_links: int,
         num_sensors: int,
         sensor_spacing_m: float,
         array_depth_m: float,
     ) -> None:
-        self.num_links = num_links
-        self.link_length_m = cable_length_m / num_links
+        self.cable_length_m = cable_length_m
         self.sensor_spacing_m = sensor_spacing_m
         self.array_depth_m = array_depth_m
-        self.points: FloatArray = np.zeros((num_links - 1 + num_sensors, 3))
+        self.tow_point: FloatArray = np.zeros(3)
+        # The tow point's horizontal path, oldest first, and the arc length at each point.
+        self.path_xy: FloatArray = np.empty((0, 2))
+        self.arc_length_m: FloatArray = np.empty(0)
+        self.sensors: FloatArray = np.zeros((num_sensors, 3))
 
-    @property
-    def joints(self) -> FloatArray:
-        """The cable's joints, tow-point end first, shape ``(num_links - 1, 3)``."""
-        return self.points[: self.num_links - 1]
-
-    @property
-    def sensors(self) -> FloatArray:
-        """The sensors, first sensor first, shape ``(num_sensors, 3)``."""
-        return self.points[self.num_links - 1 :]
+    def _cable_reach(self, tow_depth_m: float) -> float:
+        """Return the cable's horizontal reach from the tow point at ``tow_depth_m``."""
+        drop = self.array_depth_m - tow_depth_m
+        return math.sqrt(max(self.cable_length_m**2 - drop**2, 0.0))
 
     def _depths_and_reaches(self, tow_depth_m: float) -> tuple[FloatArray, FloatArray]:
-        """Return each point's depth and the horizontal length of the link ahead of it."""
-        n = self.num_links
-        drop = (self.array_depth_m - tow_depth_m) / n
-        depths = np.full(len(self.points), self.array_depth_m)
-        depths[: n - 1] = tow_depth_m + np.arange(1, n) / n * (self.array_depth_m - tow_depth_m)
-        reaches = np.full(len(self.points), self.sensor_spacing_m)
-        reaches[:n] = math.sqrt(max(self.link_length_m**2 - drop**2, 0.0))
+        """Return each sensor's depth and its horizontal distance from the one ahead."""
+        num_sensors = len(self.sensors)
+        depths = np.full(num_sensors, self.array_depth_m)
+        reaches = np.full(num_sensors, self.sensor_spacing_m)
+        reaches[:1] = self._cable_reach(tow_depth_m)
         return depths, reaches
+
+    def _along_path(self, distances: FloatArray) -> FloatArray:
+        """Return the horizontal positions ``distances`` behind the tow point along the path."""
+        arc = self.arc_length_m
+        targets = arc[-1] - distances
+        x, y = self.path_xy.T
+        xy = np.column_stack((np.interp(targets, arc, x), np.interp(targets, arc, y)))
+        before = targets < arc[0]
+        if before.any():
+            direction = (self.path_xy[1] - self.path_xy[0]) / (arc[1] - arc[0])
+            xy[before] = self.path_xy[0] + (targets[before] - arc[0])[:, np.newaxis] * direction
+        return xy
+
+    def _place(self) -> None:
+        """Put every sensor at its distance behind the tow point, and drop the path beyond."""
+        depths, reaches = self._depths_and_reaches(float(self.tow_point[2]))
+        distances = np.cumsum(reaches)
+        self.sensors[:, :2] = self._along_path(distances)
+        self.sensors[:, 2] = depths
+        furthest = distances[-1] if len(distances) else self._cable_reach(float(self.tow_point[2]))
+        # Keep the segment the furthest point lies on, and at least one segment.
+        arc = self.arc_length_m
+        first = int(np.searchsorted(arc, arc[-1] - furthest, side="right")) - 1
+        first = min(max(first, 0), len(arc) - 2)
+        if first > 0:
+            self.path_xy = self.path_xy[first:]
+            # Rebase, so the arc length stays small however far the array is towed.
+            self.arc_length_m = arc[first:] - arc[first]
 
     def lay_astern(self, tow_point: StateVector, astern_xy: FloatArray) -> None:
         """Lay the chain out straight from ``tow_point`` along the unit vector ``astern_xy``."""
-        tow = np.asarray(tow_point, dtype=float).ravel()
-        depths, reaches = self._depths_and_reaches(float(tow[2]))
-        distances = np.cumsum(reaches)
+        self.tow_point = np.asarray(tow_point, dtype=float).ravel().copy()
+        # Long enough for the cable and array at any tow depth, and never zero, so the path
+        # always has a direction.
+        length = self.cable_length_m + max(len(self.sensors) - 1, 0) * self.sensor_spacing_m
+        length = max(length, 1.0)
         astern = np.asarray(astern_xy, dtype=float).ravel()
-        self.points[:, :2] = tow[:2] + distances[:, np.newaxis] * astern
-        self.points[:, 2] = depths
+        self.path_xy = np.vstack((self.tow_point[:2] + length * astern, self.tow_point[:2]))
+        self.arc_length_m = np.array([0.0, length])
+        self._place()
 
     def follow(self, tow_point: StateVector) -> None:
-        """Move every point after the tow point's move to ``tow_point``."""
-        tow = np.asarray(tow_point, dtype=float).ravel()
-        depths, reaches = self._depths_and_reaches(float(tow[2]))
-        # Plain floats: this loop runs once per point per step, and NumPy scalars are slower.
-        xs = self.points[:, 0].tolist()
-        ys = self.points[:, 1].tolist()
-        leader_x, leader_y = float(tow[0]), float(tow[1])
-        for k, reach in enumerate(reaches.tolist()):
-            dx, dy = leader_x - xs[k], leader_y - ys[k]
-            distance = math.hypot(dx, dy)
-            if math.isclose(distance, 0.0, abs_tol=1e-8):
-                dx, dy, distance = -1.0, 0.0, 1.0
-            leader_x -= reach * dx / distance
-            leader_y -= reach * dy / distance
-            xs[k], ys[k] = leader_x, leader_y
-        self.points[:, 0] = xs
-        self.points[:, 1] = ys
-        self.points[:, 2] = depths
+        """Extend the path to the tow point's new position and move every sensor along it."""
+        self.tow_point = np.asarray(tow_point, dtype=float).ravel().copy()
+        step = math.hypot(*(self.tow_point[:2] - self.path_xy[-1]))
+        # A move with no horizontal length adds nothing to the path, but may change depth.
+        if step > 0:
+            self.path_xy = np.vstack((self.path_xy, self.tow_point[:2]))
+            self.arc_length_m = np.append(self.arc_length_m, self.arc_length_m[-1] + step)
+        self._place()
+
+    def cable_nodes(self) -> FloatArray:
+        """Return points along the cable between the tow point and the first sensor.
+
+        The points divide the cable into the fewest equal lengths no longer than
+        ``_CABLE_NODE_SPACING_M``, tow-point end first, with shape ``(N, 3)``. Empty if there
+        are no sensors.
+        """
+        if len(self.sensors) == 0:
+            return np.empty((0, 3))
+        num_lengths = math.ceil(self.cable_length_m / _CABLE_NODE_SPACING_M)
+        fractions = np.arange(1, num_lengths) / num_lengths
+        tow_depth = float(self.tow_point[2])
+        nodes = np.empty((len(fractions), 3))
+        nodes[:, :2] = self._along_path(fractions * self._cable_reach(tow_depth))
+        nodes[:, 2] = tow_depth + fractions * (self.array_depth_m - tow_depth)
+        return nodes
 
 
 class TowedArray(SensorArray):
@@ -133,17 +181,14 @@ class TowedArray(SensorArray):
     example ``[-10, 0, 0]`` for a tow point 10 m aft of a bow reference point); by default the
     tow point is the reference point itself.
 
-    Each sensor follows the one ahead of it (the first follows the tow point) at a fixed cable
-    length or sensor spacing, but is otherwise free to lag, which is what bends the array
-    through a turn. The array's shape therefore depends on the platform's trajectory up to the
-    current time, not just its instantaneous state, so the array keeps its own per-timestep
-    history from the moment it is mounted.
-
-    By default the tow cable is one rigid link, so the first sensor swings about the tow point
-    at the end of a straight cable. With ``cable_segment_length_m`` the cable bends too: it
-    becomes a chain of links no longer than that, and the first sensor follows the last of
-    them (see :class:`_TowChain`). A rigid cable keeps the array off the platform's new course
-    for much longer after a turn, and the difference grows with the cable's length.
+    The cable and sensors follow the tow point's horizontal path: each sensor is on the path a
+    fixed distance behind the tow point, the cable's horizontal reach for the first and one
+    sensor spacing more for each after it. Through a turn the array bends to the shape of the
+    track and comes onto the new course once it has been towed through the turn. This is the
+    "water pulley" solution of [TA1]_, with no drag or tension; :class:`_TowChain` gives the
+    model, the passages it rests on and its assumptions. The array's shape therefore depends on
+    the platform's trajectory up to the current time, not just its instantaneous state, so the
+    array keeps its own per-timestep history from the moment it is mounted.
 
     Parameters
     ----------
@@ -158,14 +203,17 @@ class TowedArray(SensorArray):
         Depth at which the array is towed in metres.
     reference_sensor_idx : int, optional
         Index of the reference sensor.
-    cable_segment_length_m : float, optional
-        Longest link of a bending tow cable in metres. The cable is divided into the fewest
-        equal links no longer than this. ``None`` keeps the cable rigid.
 
     Attributes
     ----------
     platform_history : list[PlatformState]
         The platform and array's composite state at each timestamp since mounting.
+
+    References
+    ----------
+    .. [TA1] Gray, D. A., Anderson, B. D. O. and Bitmead, R. R. "Towed array shape
+       estimation using Kalman filters - theoretical models." IEEE Journal of Oceanic
+       Engineering 18(4), 543-556, 1993.
 
     """
 
@@ -174,10 +222,6 @@ class TowedArray(SensorArray):
     sensor_spacing_m: float = Property(doc="Spacing between sensors in metres")
     array_depth_m: float = Property(doc="Depth at which the array is towed in metres")
     reference_sensor_idx: int = Property(default=0, doc="Index of the reference sensor")
-    cable_segment_length_m: float | None = Property(
-        default=None,
-        doc="Longest link of a bending tow cable in metres; None keeps the cable rigid",
-    )
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         """Initialise the TowedArray.
@@ -189,12 +233,19 @@ class TowedArray(SensorArray):
         **kwargs : dict
             Keyword arguments passed to the superclass.
 
+        Raises
+        ------
+        TypeError
+            If ``cable_segment_length_m`` is given.
+
         """
-        super().__init__(*args, **kwargs)
-        if self.cable_segment_length_m is not None and not self.cable_segment_length_m > 0:
-            raise ValueError(
-                f"cable_segment_length_m must be positive, not {self.cable_segment_length_m}."
+        if "cable_segment_length_m" in kwargs:
+            raise TypeError(
+                "TowedArray's cable_segment_length_m was removed after v0.13.0: the cable and "
+                "sensors now follow the tow point's path, so the cable has no links to size. "
+                "Remove the argument."
             )
+        super().__init__(*args, **kwargs)
         self._chain: _TowChain | None = None
         # When the chain's points were last moved, so a capture never records stale positions.
         self._chain_timestamp: datetime | None = None
@@ -210,7 +261,7 @@ class TowedArray(SensorArray):
     def _initialise_sensor_array(self) -> None:
         """Lay the cable and sensors out astern of the tow point.
 
-        The chain runs straight back from the tow point, opposite to the platform's current
+        The path runs straight back from the tow point, opposite to the platform's current
         horizontal velocity, or along -x if the platform is not moving.
 
         Raises
@@ -248,7 +299,6 @@ class TowedArray(SensorArray):
 
         self._chain = _TowChain(
             cable_length_m=self.cable_length_m,
-            num_links=self._num_links(depth_difference),
             num_sensors=self.num_sensors,
             sensor_spacing_m=self.sensor_spacing_m,
             array_depth_m=self.array_depth_m,
@@ -256,33 +306,21 @@ class TowedArray(SensorArray):
         self._chain.lay_astern(tow_point_3d, astern_xy)
         self._chain_timestamp = platform_state.timestamp
 
-    def _num_links(self, depth_difference: float) -> int:
-        """Return the number of links in the cable, 1 for a rigid cable.
-
-        A cable too short to span the depth to the array is left rigid, for the sensor layout
-        to reject.
-        """
-        if self.cable_segment_length_m is None:
-            return 1
-        num_links = math.ceil(self.cable_length_m / self.cable_segment_length_m)
-        if num_links < 2 or self.cable_length_m < depth_difference:
-            return 1
-        return num_links
-
     @property
     def cable_nodes(self) -> FloatArray:
-        """Current positions of a bending cable's nodes, tow-point end first.
+        """Current points along the tow cable, for drawing it.
 
         Returns
         -------
         FloatArray
-            Array of shape ``(N, 3)``: the joints between the cable's links, without the tow
-            point or the first sensor. Empty for a rigid cable.
+            Array of shape ``(N, 3)``, tow-point end first: the points that divide the cable
+            into the fewest equal lengths no longer than 10 m, without the tow point or the
+            first sensor. Empty before mounting or for an array with no sensors.
 
         """
         if self._chain is None:
             return np.empty((0, 3))
-        return self._chain.joints.copy()
+        return self._chain.cable_nodes()
 
     def _capture_platform_state(self, timestamp: datetime) -> None:
         """Capture and store the state of the platform and array at a timestamp.

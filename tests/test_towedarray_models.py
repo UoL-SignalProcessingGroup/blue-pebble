@@ -76,67 +76,113 @@ def _make_mounted(
 # ---------------------------------------------------------------------------
 
 
-def _chain(bp, points, **kwargs):
-    """Return a tow chain of one rigid link with its points set to ``points``."""
-    settings = dict(
-        cable_length_m=10.0, num_links=1, num_sensors=1, sensor_spacing_m=5.0, array_depth_m=0.0
-    )
+def _chain(bp, tow=(0.0, 0.0, 0.0), **kwargs):
+    """Return a tow chain laid out straight astern of ``tow`` along -x."""
+    settings = dict(cable_length_m=10.0, num_sensors=1, sensor_spacing_m=5.0, array_depth_m=0.0)
     settings.update(kwargs)
     chain = bp.towedarray._TowChain(**settings)
-    chain.points[:] = points
+    chain.lay_astern(StateVector(tow), np.array([-1.0, 0.0]))
     return chain
 
 
-def test_chain_point_moves_towards_its_leader_and_stops_one_link_short(bp) -> None:
-    """A point moves along the line to its leader's new position and stops one link short."""
-    chain = _chain(bp, [[0.0, 0.0, 0.0]], cable_length_m=1.0)
-
-    chain.follow(StateVector([3.0, 4.0, 0.0]))
-
-    np.testing.assert_allclose(chain.points, [[2.4, 3.2, 0.0]], atol=1e-12)
+def _follow(chain, *tow_points):
+    """Move the chain's tow point through ``tow_points`` in turn."""
+    for tow in tow_points:
+        chain.follow(StateVector(tow))
 
 
-def test_chain_point_on_its_leader_takes_the_direction_to_it_as_minus_x(bp) -> None:
-    """A point with no direction to its leader ends up one link along +x from it."""
-    chain = _chain(bp, [[10.0, 5.0, 0.0]], cable_length_m=4.0)
+def test_chain_lays_sensors_astern_at_the_cable_reach_then_the_spacing(bp) -> None:
+    """A 13 m cable dropping 5 m reaches 12 m astern, then each sensor is one spacing further."""
+    chain = _chain(
+        bp,
+        (0.0, 0.0, 100.0),
+        cable_length_m=13.0,
+        num_sensors=3,
+        sensor_spacing_m=2.0,
+        array_depth_m=95.0,
+    )
 
-    chain.follow(StateVector([10.0, 5.0, 0.0]))
+    np.testing.assert_allclose(
+        chain.sensors, [[-12.0, 0.0, 95.0], [-14.0, 0.0, 95.0], [-16.0, 0.0, 95.0]]
+    )
 
-    np.testing.assert_allclose(chain.points, [[14.0, 5.0, 0.0]])
+
+def test_chain_sensors_follow_the_tow_points_path_round_a_corner(bp) -> None:
+    """Sensors stay their distance behind the tow point measured along its path, not across."""
+    chain = _chain(bp, num_sensors=2)
+
+    _follow(chain, (0.0, 4.0, 0.0))
+    np.testing.assert_allclose(chain.sensors, [[-6.0, 0.0, 0.0], [-11.0, 0.0, 0.0]])
+
+    _follow(chain, (0.0, 12.0, 0.0))
+    np.testing.assert_allclose(chain.sensors, [[0.0, 2.0, 0.0], [-3.0, 0.0, 0.0]])
 
 
-def test_chain_link_reaches_astern_what_its_drop_leaves(bp) -> None:
-    """A 13 m link dropping 5 m reaches 12 m horizontally, and the sensor keeps its depth."""
-    chain = _chain(bp, [[4.0, 0.0, 95.0]], cable_length_m=13.0, array_depth_m=95.0)
+def test_chain_depends_on_the_distance_towed_not_on_the_step_lengths(bp) -> None:
+    """Uneven steps along one path, as from a change of speed, leave the sensors in one place."""
+    even = _chain(bp, num_sensors=2)
+    uneven = _chain(bp, num_sensors=2)
 
-    chain.follow(StateVector([10.0, 0.0, 100.0]))
+    _follow(even, (0.0, 4.0, 0.0), (0.0, 8.0, 0.0), (0.0, 12.0, 0.0))
+    _follow(uneven, (0.0, 4.0, 0.0), (0.0, 4.5, 0.0), (0.0, 12.0, 0.0))
 
-    np.testing.assert_allclose(chain.points, [[-2.0, 0.0, 95.0]], atol=1e-12)
+    np.testing.assert_allclose(uneven.sensors, even.sensors, atol=1e-12)
+
+
+def test_chain_move_of_zero_length_changes_nothing(bp) -> None:
+    """A tow point that has not moved adds nothing to the path and leaves the sensors alone."""
+    chain = _chain(bp, num_sensors=2)
+    _follow(chain, (0.0, 4.0, 0.0))
+    path, sensors = chain.path_xy.copy(), chain.sensors.copy()
+
+    _follow(chain, (0.0, 4.0, 0.0))
+
+    np.testing.assert_array_equal(chain.path_xy, path)
+    np.testing.assert_array_equal(chain.sensors, sensors)
+
+
+def test_chain_change_of_tow_depth_slides_the_sensors_along_the_path(bp) -> None:
+    """Raising the tow point to the array's depth lengthens the cable's reach from 12 m to 13 m."""
+    chain = _chain(bp, (0.0, 0.0, 100.0), cable_length_m=13.0, array_depth_m=95.0)
+    _follow(chain, (0.0, 20.0, 100.0))
+    np.testing.assert_allclose(chain.sensors, [[0.0, 8.0, 95.0]])
+
+    _follow(chain, (0.0, 20.0, 95.0))
+
+    np.testing.assert_allclose(chain.sensors, [[0.0, 7.0, 95.0]])
 
 
 @pytest.mark.parametrize("cable_length_m", [10.0, 5.0])
-def test_chain_link_no_longer_than_its_drop_hangs_straight_down(bp, cable_length_m) -> None:
-    """A link exactly as long as its 10 m drop, or shorter, has no horizontal reach."""
-    chain = _chain(bp, [[-5.0, 0.0, 10.0]], cable_length_m=cable_length_m, array_depth_m=10.0)
+def test_chain_cable_no_longer_than_its_drop_hangs_straight_down(bp, cable_length_m) -> None:
+    """A cable exactly as long as its 10 m drop, or shorter, has no horizontal reach."""
+    chain = _chain(bp, (0.0, 0.0, 20.0), cable_length_m=cable_length_m, array_depth_m=10.0)
 
-    chain.follow(StateVector([0.0, 0.0, 20.0]))
+    _follow(chain, (3.0, 4.0, 20.0))
 
-    np.testing.assert_allclose(chain.points, [[0.0, 0.0, 10.0]], atol=1e-12)
+    np.testing.assert_allclose(chain.sensors, [[3.0, 4.0, 10.0]], atol=1e-12)
 
 
-def test_chain_sensors_follow_at_the_sensor_spacing(bp) -> None:
-    """After the cable, each sensor stops sensor_spacing_m short of the sensor ahead."""
-    chain = _chain(
-        bp,
-        [[0.0, 0.0, 0.0], [0.0, -3.0, 0.0]],
-        cable_length_m=5.0,
-        num_sensors=2,
-        sensor_spacing_m=2.0,
-    )
+def test_chain_drops_the_path_behind_the_last_sensor(bp) -> None:
+    """Only the segment the last sensor is on, and the path ahead of it, are kept."""
+    chain = _chain(bp, num_sensors=2)
 
-    chain.follow(StateVector([3.0, 4.0, 0.0]))
+    _follow(chain, *[(float(x), 0.0, 0.0) for x in range(1, 101)])
 
-    np.testing.assert_allclose(chain.points, [[0.0, 0.0, 0.0], [0.0, -2.0, 0.0]], atol=1e-12)
+    # The last sensor is 15 m behind the tow point at x = 100.
+    np.testing.assert_allclose(chain.path_xy[:, 0], np.arange(85.0, 101.0))
+    np.testing.assert_allclose(chain.arc_length_m, np.arange(16.0))
+
+
+def test_chain_looks_up_beyond_the_kept_path_along_its_first_segment(bp) -> None:
+    """Behind the oldest kept position the path runs straight on, not along the dropped path."""
+    chain = _chain(bp, (0.0, 0.0, 100.0), cable_length_m=13.0, array_depth_m=95.0)
+    # The sensor reaches the corner at (100, 0), so the path behind it is dropped.
+    _follow(chain, (100.0, 0.0, 100.0), (100.0, 12.0, 100.0))
+    np.testing.assert_allclose(chain.path_xy, [[100.0, 0.0], [100.0, 12.0]])
+
+    _follow(chain, (100.0, 12.0, 95.0))
+
+    np.testing.assert_allclose(chain.sensors, [[100.0, -1.0, 95.0]], atol=1e-12)
 
 
 def test_platform_state_position_returns_platform_xyz(bp) -> None:
@@ -432,7 +478,7 @@ def test_sensor_paths_are_empty_when_no_state_is_captured(bp) -> None:
 
 
 # ---------------------------------------------------------------------------
-# TowedArray: bending tow cable
+# TowedArray: following the tow point's path
 # ---------------------------------------------------------------------------
 
 
@@ -477,157 +523,102 @@ def _course_error_deg(array, platform) -> float:
     return float(np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0))))
 
 
-def test_cable_is_rigid_by_default(bp) -> None:
-    """Without cable_segment_length_m the cable is one link and has no nodes."""
-    _, array = _make_mounted(bp)
-
-    assert array.cable_nodes.shape == (0, 3)
-
-
-def test_cable_is_divided_into_the_fewest_equal_links(bp) -> None:
-    """A 10 m cable in links of at most 4 m is three links, so two nodes, laid out astern."""
-    _, array = _make_mounted(bp, cable_length_m=10.0, cable_segment_length_m=4.0)
-
-    np.testing.assert_allclose(array.cable_nodes, [[-10 / 3, 0.0, 5.0], [-20 / 3, 0.0, 5.0]])
+def _on_track(track, point):
+    """Return the arc length along the polyline ``track`` nearest ``point``, and the gap to it."""
+    starts, segments = track[:-1], np.diff(track, axis=0)
+    lengths = np.linalg.norm(segments, axis=1)
+    fractions = np.clip(np.einsum("ij,ij->i", point - starts, segments) / lengths**2, 0.0, 1.0)
+    gaps = np.linalg.norm(starts + fractions[:, np.newaxis] * segments - point, axis=1)
+    nearest = int(np.argmin(gaps))
+    arc = np.concatenate(([0.0], np.cumsum(lengths)))
+    return arc[nearest] + fractions[nearest] * lengths[nearest], gaps[nearest]
 
 
-@pytest.mark.parametrize("segment", [10.0, 25.0])
-def test_cable_no_shorter_than_one_segment_stays_rigid(bp, segment) -> None:
-    """A segment length that does not divide the cable leaves it as one rigid link."""
-    _, array = _make_mounted(bp, cable_length_m=10.0, cable_segment_length_m=segment)
-
-    assert array.cable_nodes.shape == (0, 3)
-
-
-@pytest.mark.parametrize("segment", [0.0, -5.0])
-def test_cable_segment_length_must_be_positive(bp, segment) -> None:
-    """A zero or negative segment length is rejected when the array is built."""
-    with pytest.raises(ValueError, match="cable_segment_length_m must be positive"):
+def test_cable_segment_length_is_removed(bp) -> None:
+    """Passing the removed cable_segment_length_m says so, and why."""
+    with pytest.raises(TypeError, match="cable_segment_length_m was removed.*no links"):
         bp.towedarray.TowedArray(
             num_sensors=2,
             cable_length_m=10.0,
             sensor_spacing_m=5.0,
             array_depth_m=5.0,
-            cable_segment_length_m=segment,
+            cable_segment_length_m=10.0,
         )
 
 
-def test_bending_cable_does_not_change_the_initial_layout(bp) -> None:
-    """Laid out straight, a bending cable puts the sensors where a rigid one does."""
-    kwargs = dict(num_sensors=3, cable_length_m=100.0, array_depth_m=-30.0)
-    _, rigid = _make_mounted(bp, platform_kwargs={"z": 0.0}, **kwargs)
-    _, bending = _make_mounted(
-        bp, platform_kwargs={"z": 0.0}, cable_segment_length_m=25.0, **kwargs
-    )
+def test_cable_nodes_divide_the_cable_into_lengths_of_at_most_10_m(bp) -> None:
+    """A 25 m cable is three lengths of 25/3 m, so two nodes, laid out astern."""
+    _, array = _make_mounted(bp, cable_length_m=25.0)
 
-    np.testing.assert_allclose(bending.array.state_vector, rigid.array.state_vector)
+    np.testing.assert_allclose(array.cable_nodes, [[-25 / 3, 0.0, 5.0], [-50 / 3, 0.0, 5.0]])
 
 
-def test_bending_cable_runs_straight_in_depth(bp) -> None:
-    """Nodes step evenly from the tow point's depth to the array's, one link apart."""
+@pytest.mark.parametrize("settings", [{"cable_length_m": 10.0}, {"num_sensors": 0}])
+def test_cable_nodes_are_empty_for_one_length_or_no_sensors(bp, settings) -> None:
+    """A cable of 10 m or less has no node between its ends, and nor does an empty array."""
+    _, array = _make_mounted(bp, **settings)
+
+    assert array.cable_nodes.shape == (0, 3)
+
+
+def test_cable_runs_straight_in_depth(bp) -> None:
+    """Nodes step evenly from the tow point's depth to the array's, along a straight cable."""
     _, array = _make_mounted(
-        bp,
-        num_sensors=1,
-        cable_length_m=100.0,
-        array_depth_m=-30.0,
-        cable_segment_length_m=25.0,
-        platform_kwargs={"z": 0.0},
+        bp, num_sensors=1, cable_length_m=100.0, array_depth_m=-30.0, platform_kwargs={"z": 0.0}
     )
 
-    # Four links of 25 m, each dropping 7.5 m, so each reaches sqrt(25^2 - 7.5^2) astern.
-    reach = np.sqrt(25.0**2 - 7.5**2)
-    np.testing.assert_allclose(array.cable_nodes[:, 2], [-7.5, -15.0, -22.5])
-    np.testing.assert_allclose(array.cable_nodes[:, 0], [-reach, -2 * reach, -3 * reach])
-    np.testing.assert_allclose(array.array.state_vector[:, 0], [-4 * reach, 0.0, -30.0])
+    # Ten lengths of 10 m, each dropping 3 m; the cable reaches sqrt(100^2 - 30^2) astern.
+    reach = np.sqrt(100.0**2 - 30.0**2)
+    fractions = np.arange(1, 10) / 10
+    np.testing.assert_allclose(array.cable_nodes[:, 2], -30.0 * fractions)
+    np.testing.assert_allclose(array.cable_nodes[:, 0], -reach * fractions)
+    np.testing.assert_allclose(array.array.state_vector[:, 0], [-reach, 0.0, -30.0])
 
 
-def test_bending_cable_matches_rigid_cable_on_a_straight_course(bp) -> None:
-    """With no turn there is nothing to bend, so the sensors move as with a rigid cable."""
-    platform_rigid, rigid = _make_mounted(bp, num_sensors=3, cable_length_m=40.0)
-    platform_bending, bending = _make_mounted(
-        bp, num_sensors=3, cable_length_m=40.0, cable_segment_length_m=10.0
-    )
+def test_cable_and_sensors_move_with_the_tow_point_on_a_straight_course(bp) -> None:
+    """On a straight course everything moves with the tow point, keeping its distance astern."""
+    platform, array = _make_mounted(bp, num_sensors=3, cable_length_m=40.0)
 
     for step in range(1, 6):
-        timestamp = _T0 + timedelta(seconds=step)
-        platform_rigid.move(timestamp)
-        platform_bending.move(timestamp)
-
-    np.testing.assert_allclose(bending.array.state_vector, rigid.array.state_vector, atol=1e-9)
-    np.testing.assert_allclose(bending.cable_nodes[:, 0], [15.0, 5.0, -5.0], atol=1e-9)
-
-
-def test_bending_cable_keeps_its_link_lengths_through_a_turn(bp) -> None:
-    """Every link, from the tow point to the first sensor, stays one link length long."""
-    platform = _turning_platform(bp, z=0.0)
-    array = _mount(bp, platform, array_depth_m=-30.0, cable_segment_length_m=10.0)
-
-    for step in range(1, 61):
         platform.move(_T0 + timedelta(seconds=step))
-        chain = np.vstack(
-            [
-                np.asarray(array.position, dtype=float).ravel(),
-                array.cable_nodes,
-                array.array.state_vector[:, 0],
-            ]
-        )
-        np.testing.assert_allclose(np.linalg.norm(np.diff(chain, axis=0), axis=1), 10.0, atol=1e-9)
+
+    np.testing.assert_allclose(array.array.state_vector[0], [-15.0, -20.0, -25.0], atol=1e-9)
+    np.testing.assert_allclose(array.cable_nodes[:, 0], [15.0, 5.0, -5.0], atol=1e-9)
 
 
-def test_bending_cable_follows_the_platform_round_a_turn(bp) -> None:
-    """After a 90 degree turn the cable lies along the platform's track, not across it."""
+def test_cable_and_sensors_follow_the_platforms_track_through_a_turn(bp) -> None:
+    """Every node and sensor is on the track, the sensors one spacing apart along it."""
     platform = _turning_platform(bp)
-    array = _mount(bp, platform, cable_segment_length_m=10.0)
-    track = [np.asarray(platform.position, dtype=float).ravel()[:2]]
+    array = _mount(bp, platform, num_sensors=8, cable_length_m=400.0)
+    # The array is laid out straight astern of the platform's first position.
+    track = [np.array([-1000.0, 0.0]), np.asarray(platform.position, dtype=float).ravel()[:2]]
 
-    for step in range(1, 81):  # the turn ends at 50 s
+    for step in range(1, 151):  # the turn ends at 50 s
         platform.move(_T0 + timedelta(seconds=step))
         track.append(np.asarray(platform.position, dtype=float).ravel()[:2])
+        polyline = np.array(track)
+        tow_arc, _ = _on_track(polyline, track[-1])
+        sensors = [_on_track(polyline, point) for point in array.array.state_vector[:2].T]
+        nodes = [_on_track(polyline, point) for point in array.cable_nodes[:, :2]]
 
-    # The platform has run 400 m, so the cable lies on the track it has just covered. It cuts
-    # inside the 95 m radius turn by a few metres, where a rigid cable would cut straight across.
-    track = np.array(track)
-    distances = np.linalg.norm(
-        array.cable_nodes[:, np.newaxis, :2] - track[np.newaxis], axis=2
-    ).min(axis=1)
-    assert distances.max() < 25.0
-
-
-def test_bending_cable_brings_the_array_onto_the_new_course_sooner(bp) -> None:
-    """A rigid 400 m cable is still swinging round when a bending one has settled."""
-    errors = {}
-    for name, segment in (("rigid", None), ("bending", 10.0)):
-        platform = _turning_platform(bp)
-        array = _mount(bp, platform, cable_segment_length_m=segment)
-        for step in range(1, 171):  # 120 s after the turn ends
-            platform.move(_T0 + timedelta(seconds=step))
-        errors[name] = _course_error_deg(array, platform)
-
-    assert errors["bending"] < 2.0
-    assert errors["rigid"] > 10.0
+        assert max(gap for _, gap in sensors + nodes) < 1e-9
+        behind = tow_arc - np.array([arc for arc, _ in sensors])
+        np.testing.assert_allclose(behind, 400.0 + 5.0 * np.arange(8), atol=1e-9)
 
 
-def test_sensors_keep_their_spacing_through_a_turn(bp) -> None:
-    """Behind a bending cable, every sensor stays sensor_spacing_m from the one ahead."""
+def test_array_is_on_the_new_course_once_towed_through_the_turn(bp) -> None:
+    """The array bends while on the turn and is straight on the new course once past it."""
     platform = _turning_platform(bp)
-    array = _mount(bp, platform, num_sensors=8, cable_segment_length_m=10.0)
+    array = _mount(bp, platform)
 
-    for step in range(1, 61):
+    # The turn covers 100 m to 250 m of the track; the sensors are 400 m to 415 m behind.
+    for step in range(1, 101):
         platform.move(_T0 + timedelta(seconds=step))
-        spacing = np.linalg.norm(np.diff(array.array.state_vector, axis=1), axis=0)
-        np.testing.assert_allclose(spacing, 5.0, atol=1e-9)
+    assert _course_error_deg(array, platform) > 10.0
 
-
-def test_bending_cable_too_short_for_the_depth_is_rejected(bp) -> None:
-    """The depth check applies to a bending cable as it does to a rigid one."""
-    with pytest.raises(ValueError, match="too short"):
-        _make_mounted(
-            bp,
-            cable_length_m=50.0,
-            array_depth_m=100.0,
-            cable_segment_length_m=10.0,
-            platform_kwargs={"z": 0.0},
-        )
+    for step in range(101, 141):
+        platform.move(_T0 + timedelta(seconds=step))
+    assert _course_error_deg(array, platform) < 1e-6
 
 
 def test_repr_contains_configuration_parameters(bp) -> None:

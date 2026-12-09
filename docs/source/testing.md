@@ -211,15 +211,17 @@ pytest --collect-only -q
 
 These run against the real Stone Soup platform and mounting classes.
 
-- the tow chain: each point stopping one link short of the point ahead, the fallback direction
-  for a point on top of it, a link's horizontal reach from its length and drop, a link no longer
-  than its drop hanging straight down, and the sensor spacing after the cable
+- the tow chain: the layout astern, sensors following the tow point's path round a corner,
+  positions depending on the distance towed and not the step lengths, a move of zero length, a
+  change of tow depth, a cable no longer than its drop hanging straight down, dropping the path
+  behind the last sensor, and looking up beyond the kept path
 - sonar platform depth, mounting arrays and the move cascade to them
 - array mounting, sensor layout, `mounting_offset` as the tow point, state capture and heading
   wrapping at ±π
 - platform and sensor path retrieval
-- the bending tow cable: link count and layout, depth, link and sensor spacing through a turn,
-  following the platform's track, and settling onto a new course sooner than a rigid cable
+- following the tow point's path: the removed `cable_segment_length_m`, the cable nodes' spacing
+  and depth, moving on a straight course, every node and sensor on the platform's track through
+  a turn at its distance along it, and the array on the new course once towed through the turn
 - the towed array's forward axis and baffle gains
 
 `tests/test_bowarray.py`, `tests/test_flankarray.py`, `tests/test_sonobuoy.py`
