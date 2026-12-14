@@ -235,13 +235,14 @@ def isotropic_coherence(
     return np.sinc(2.0 * frequencies[:, None, None] * separations[None] / sound_speed_mps)
 
 
-class CrossSpectralNoiseSignal(RandomSignal):
+class CrossSpectralNoiseSignal(Signal):
     r"""Real Gaussian array noise with a prescribed one-sided cross-spectral density.
 
     Each table entry is factored as :math:`\mathbf{S} = \mathbf{L}\mathbf{L}^H` and FFT bin
     :math:`k` is :math:`\sqrt{N f_s / 2}\,\mathbf{L}(f_k)\,\mathbf{z}_k`, with
     :math:`\mathbf{z}_k` unit complex Gaussian. Several tables, one per time block, are
-    joined with power-complementary crossfades.
+    joined with power-complementary crossfades. The output is real, so this is not a complex
+    :class:`RandomSignal` noise model.
 
     Assumptions
     -----------
@@ -258,6 +259,8 @@ class CrossSpectralNoiseSignal(RandomSignal):
         Centre time of each block, required when ``csd`` has a block axis.
     gain_times_s, gain_db : numpy.ndarray, optional
         Broadband gain history, interpolated in dB.
+    seed : int or None, optional
+        Seed for the random number generator, as for :class:`RandomSignal`.
 
     """
 
@@ -270,10 +273,12 @@ class CrossSpectralNoiseSignal(RandomSignal):
     )
     gain_times_s: FloatArray | None = Property(default=None, doc="Times of the gain history (s)")
     gain_db: FloatArray | None = Property(default=None, doc="Broadband gain history (dB)")
+    seed: int | None = Property(default=None, doc="Seed for the random number generator")
 
     def __init__(self, *args, **kwargs) -> None:
-        """Validate the table and factor it."""
+        """Validate the table, factor it and seed the random number generator."""
         super().__init__(*args, **kwargs)
+        self._rng = _spawn_rng(self.seed)
         if self.frequencies_hz is None or self.csd is None:
             raise ValueError("CrossSpectralNoiseSignal needs both frequencies_hz and csd")
         self._table_frequencies_hz = np.asarray(self.frequencies_hz, dtype=np.float64)
