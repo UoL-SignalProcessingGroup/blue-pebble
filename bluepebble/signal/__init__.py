@@ -16,7 +16,14 @@ from .biological import (
     LognormalAmplitudes,
     SnappingShrimpColonySignal,
 )
-from .random import ColouredNoiseSignal, RandomSignal, WhiteNoiseSignal
+from .random import (
+    ColouredNoiseSignal,
+    CrossSpectralNoiseSignal,
+    RandomSignal,
+    WhiteNoiseSignal,
+    isotropic_coherence,
+    power_law_psd,
+)
 from .utils import analytic_signal, apply_fade_in, apply_fade_out, compute_stft, inverse_stft
 
 __all__ = [
@@ -33,6 +40,9 @@ __all__ = [
     "RandomSignal",
     "WhiteNoiseSignal",
     "ColouredNoiseSignal",
+    "CrossSpectralNoiseSignal",
+    "isotropic_coherence",
+    "power_law_psd",
     "AnthropogenicSignal",
     "SyntheticAnthropogenicSignal",
     "RecordedAnthropogenicSignal",

@@ -6,7 +6,7 @@ import numpy as np
 from stonesoup.base import Property
 
 from .._seed import _spawn_rng
-from .base import ComplexArray, Signal
+from .base import ComplexArray, FloatArray, Signal
 
 
 class RandomSignal(Signal, ABC):
@@ -203,3 +203,181 @@ class ColouredNoiseSignal(RandomSignal):
 
         # 7. Scale to the desired amplitude
         return self.amplitude_upa * normalised_coloured_noise
+
+
+def power_law_psd(
+    frequencies_hz: FloatArray,
+    level_at_reference: float,
+    exponent: float,
+    reference_frequency_hz: float = 1000.0,
+) -> FloatArray:
+    """Return the power-law PSD ``level * (f / f_ref) ** exponent``."""
+    ratio = np.asarray(frequencies_hz, dtype=np.float64) / reference_frequency_hz
+    return float(level_at_reference) * ratio**exponent
+
+
+def isotropic_coherence(
+    frequencies_hz: FloatArray,
+    element_positions_m: FloatArray,
+    sound_speed_mps: float,
+) -> FloatArray:
+    """Return the 3D isotropic noise coherence ``sinc(2 f d / c)``, shape ``(F, M, M)``.
+
+    References
+    ----------
+    .. [CS1] Cron, B. F. and Sherman, C. H. "Spatial-correlation functions for various
+       noise models." Journal of the Acoustical Society of America 34(11), 1732-1736, 1962.
+
+    """
+    positions = np.asarray(element_positions_m, dtype=np.float64)
+    separations = np.abs(positions[:, np.newaxis] - positions[np.newaxis, :])
+    frequencies = np.asarray(frequencies_hz, dtype=np.float64)
+    return np.sinc(2.0 * frequencies[:, None, None] * separations[None] / sound_speed_mps)
+
+
+class CrossSpectralNoiseSignal(RandomSignal):
+    r"""Real Gaussian array noise with a prescribed one-sided cross-spectral density.
+
+    Each table entry is factored as :math:`\mathbf{S} = \mathbf{L}\mathbf{L}^H` and FFT bin
+    :math:`k` is :math:`\sqrt{N f_s / 2}\,\mathbf{L}(f_k)\,\mathbf{z}_k`, with
+    :math:`\mathbf{z}_k` unit complex Gaussian. Several tables, one per time block, are
+    joined with power-complementary crossfades.
+
+    Assumptions
+    -----------
+    - Gaussian and stationary within each block.
+    - Each FFT bin takes the nearest table entry; there is no power outside the table.
+
+    Parameters
+    ----------
+    frequencies_hz : numpy.ndarray
+        Ascending table frequencies, shape ``(F,)``, in Hz.
+    csd : numpy.ndarray
+        Cross-spectral density, shape ``([B,] F, M, M)``, in amplitude squared per Hz.
+    block_times_s : numpy.ndarray, optional
+        Centre time of each block, required when ``csd`` has a block axis.
+    gain_times_s, gain_db : numpy.ndarray, optional
+        Broadband gain history, interpolated in dB.
+
+    """
+
+    amplitude_upa: float = Property(default=1.0, doc="Scale applied to the output amplitude")
+    frequencies_hz: FloatArray = Property(default=None, doc="Frequency grid of the table (Hz)")
+    csd: ComplexArray = Property(default=None, doc="One-sided cross-spectral density table")
+    block_times_s: FloatArray | None = Property(
+        default=None,
+        doc="Centre time of each cross-spectral block, in seconds from the start",
+    )
+    gain_times_s: FloatArray | None = Property(default=None, doc="Times of the gain history (s)")
+    gain_db: FloatArray | None = Property(default=None, doc="Broadband gain history (dB)")
+
+    def __init__(self, *args, **kwargs) -> None:
+        """Validate the table and factor it."""
+        super().__init__(*args, **kwargs)
+        if self.frequencies_hz is None or self.csd is None:
+            raise ValueError("CrossSpectralNoiseSignal needs both frequencies_hz and csd")
+        self._table_frequencies_hz = np.asarray(self.frequencies_hz, dtype=np.float64)
+        table = self._with_block_axis(np.asarray(self.csd, dtype=np.complex128))
+        num_frequencies = self._table_frequencies_hz.size
+        _, num_entries, num_rows, num_cols = table.shape
+        if num_entries != num_frequencies or num_rows != num_cols:
+            raise ValueError(
+                f"csd shape {table.shape} does not match {num_frequencies} frequencies"
+            )
+        self._num_table_sensors = num_rows
+        self._colouring = self._colouring_factors(table)
+
+    def _with_block_axis(self, table: ComplexArray) -> ComplexArray:
+        """Return the table as ``(B, F, M, M)``, checking it against ``block_times_s``."""
+        if table.ndim == 3:
+            if self.block_times_s is not None and np.size(self.block_times_s) != 1:
+                raise ValueError("A single cross-spectrum takes at most one block time")
+            return table[np.newaxis]
+        if table.ndim != 4:
+            raise ValueError("csd must have shape ([blocks,] frequencies, sensors, sensors)")
+        if self.block_times_s is None or np.size(self.block_times_s) != table.shape[0]:
+            raise ValueError("block_times_s must give one centre time per block")
+        return table
+
+    @staticmethod
+    def _colouring_factors(table: ComplexArray) -> ComplexArray:
+        """Factor each cross-spectrum as ``L L^H``, allowing rank deficiency."""
+        hermitian = 0.5 * (table + table.conj().swapaxes(-1, -2))
+        eigenvalues, eigenvectors = np.linalg.eigh(hermitian)
+        # L = V sqrt(lambda), with rounding-error negative eigenvalues clipped to zero.
+        return eigenvectors * np.sqrt(np.clip(eigenvalues, 0.0, None))[..., np.newaxis, :]
+
+    def _times_s(self, num_samples: int) -> FloatArray:
+        """Return the sample times in seconds."""
+        return np.arange(num_samples) / float(self.sampling_rate_hz)
+
+    def _table_bins(self, num_samples: int) -> tuple[np.ndarray, np.ndarray]:
+        """Return the FFT bins covered by the table and the nearest table entry of each."""
+        frequencies = np.fft.rfftfreq(num_samples, 1.0 / self.sampling_rate_hz)
+        table = self._table_frequencies_hz
+        # The table covers half a step beyond its first and last entries.
+        half_step = 0.5 * float(np.median(np.diff(table))) if table.size > 1 else 0.0
+        low, high = table[0] - half_step, table[-1] + half_step
+        bins = np.flatnonzero((frequencies >= low) & (frequencies <= high))
+        midpoints = 0.5 * (table[:-1] + table[1:])
+        return bins, np.searchsorted(midpoints, frequencies[bins])
+
+    def _render_block(self, block: int, num_samples: int) -> FloatArray:
+        """Render one realisation of a block's cross-spectrum."""
+        bins, nearest = self._table_bins(num_samples)
+        num_sensors = self._num_table_sensors
+        shape = (num_sensors, bins.size)
+        white = (
+            self._rng.standard_normal(shape) + 1j * self._rng.standard_normal(shape)
+        ) / np.sqrt(2.0)
+
+        # nearest is sorted, so each table entry colours one contiguous run of bins.
+        colouring = self._colouring[block]
+        run_edges = np.searchsorted(nearest, np.arange(len(colouring) + 1))
+        spectrum = np.zeros((num_sensors, num_samples // 2 + 1), dtype=np.complex64)
+        for entry, (start, stop) in enumerate(zip(run_edges[:-1], run_edges[1:], strict=True)):
+            if start < stop:
+                spectrum[:, bins[start:stop]] = colouring[entry] @ white[:, start:stop]
+
+        scale = np.sqrt(num_samples * self.sampling_rate_hz / 2.0)  # E|X_k|^2 = N fs S / 2
+        return np.fft.irfft(spectrum * scale, n=num_samples, axis=1)
+
+    def _render_crossfaded(self, num_samples: int) -> FloatArray:
+        """Sum the blocks, each weighted by the square root of a triangular window.
+
+        The triangles between neighbouring block centres sum to one, so the power is steady
+        across each join.
+        """
+        num_blocks = self._colouring.shape[0]
+        times_s = self._times_s(num_samples)
+        centres_s = np.asarray(self.block_times_s, dtype=np.float64)
+        output = np.zeros((self._num_table_sensors, num_samples))
+        for block in range(num_blocks):
+            # One at this block's centre, zero at its neighbours', linear between.
+            weight = np.interp(times_s, centres_s, np.eye(num_blocks)[block])
+            occupied = np.flatnonzero(weight > 0.0)
+            if occupied.size == 0:
+                continue
+            # Render only the span this block contributes to.
+            first, last = int(occupied[0]), int(occupied[-1]) + 1
+            block_noise = self._render_block(block, last - first)
+            output[:, first:last] += block_noise * np.sqrt(weight[first:last])
+        return output
+
+    def generate(self, num_sensors: int = 1, num_samples: int | None = None) -> FloatArray:
+        """Return real noise, shape ``(num_sensors, num_samples)``."""
+        if num_sensors != self._num_table_sensors:
+            raise ValueError(
+                f"The table describes {self._num_table_sensors} sensors, not {num_sensors}"
+            )
+        n = num_samples if num_samples is not None else self.num_samples
+
+        if self._colouring.shape[0] == 1:
+            output = self._render_block(0, n)
+        else:
+            output = self._render_crossfaded(n)
+
+        if self.gain_times_s is not None and self.gain_db is not None:
+            gain_db = np.interp(self._times_s(n), self.gain_times_s, self.gain_db)
+            output = output * 10.0 ** (gain_db / 20.0)
+        return output * self.amplitude_upa
