@@ -1,4 +1,11 @@
-# Blue Pebble
+<h1>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/UoL-SignalProcessingGroup/blue-pebble/main/docs/source/_static/branding/wordmark-dark.svg">
+    <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/UoL-SignalProcessingGroup/blue-pebble/main/docs/source/_static/branding/wordmark-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/UoL-SignalProcessingGroup/blue-pebble/main/docs/source/_static/branding/wordmark-pulse-dark.gif">
+    <img src="https://raw.githubusercontent.com/UoL-SignalProcessingGroup/blue-pebble/main/docs/source/_static/branding/wordmark-pulse-light.gif" alt="Blue Pebble" width="400">
+  </picture>
+</h1>
 
 [![PyPI version](https://img.shields.io/pypi/v/blue-pebble.svg)](https://pypi.org/project/blue-pebble/)
 [![Python versions](https://img.shields.io/pypi/pyversions/blue-pebble.svg)](https://pypi.org/project/blue-pebble/)
