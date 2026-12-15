@@ -83,9 +83,15 @@ napoleon_custom_sections = [
 
 html_theme = "sphinx_rtd_theme"
 html_title = f"{project} {release}"
+html_logo = "_static/branding/wordmark-dark.svg"
+html_favicon = "_static/branding/favicon.svg"
 html_theme_options = {
     "navigation_depth": 4,
     "collapse_navigation": False,
+    # The wordmark already names the project.
+    "logo_only": True,
+    # The theme's default blue header hides the wordmark's blue letters, so match the sidebar.
+    "style_nav_header_background": "#343131",
 }
 
 myst_enable_extensions = [
