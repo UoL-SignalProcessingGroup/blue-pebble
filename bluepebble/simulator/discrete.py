@@ -265,6 +265,7 @@ class DiscretePassiveSonarArraySimulator(PassiveSonarArraySimulatorBase):
             noise = self._generate_noise(
                 num_sensors=num_sensors,
                 num_samples=num_samples_snapshot,
+                timestamp=timestamp,
             )
             if noise is not None:
                 sensor_signals += noise

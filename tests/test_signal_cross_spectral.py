@@ -134,6 +134,20 @@ def test_isotropic_coherence_is_a_sinc_of_separation(bp) -> None:
     assert coherence[0, 0, 1] == pytest.approx(np.sinc(0.5))
 
 
+def test_isotropic_coherence_takes_3d_positions(bp) -> None:
+    """A line array in 3-D gives the 1-D answer, and distance counts every axis."""
+    frequencies = np.array([200.0, 700.0])
+    along = np.array([0.0, 0.75, 2.0])
+    direction = np.array([2.0, -1.0, 2.0]) / 3.0
+    np.testing.assert_allclose(
+        bp.isotropic_coherence(frequencies, along[:, None] * direction, 1500.0),
+        bp.isotropic_coherence(frequencies, along, 1500.0),
+        atol=1e-12,
+    )
+    with pytest.raises(ValueError, match="must have shape"):
+        bp.isotropic_coherence(frequencies, np.zeros((3, 2)), 1500.0)
+
+
 def test_power_law_psd_is_anchored_at_the_reference(bp) -> None:
     """The level is anchored at the reference frequency."""
     psd = bp.power_law_psd(np.array([500.0, 1000.0, 2000.0]), 3.0, -2.0)

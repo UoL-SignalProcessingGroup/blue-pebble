@@ -220,7 +220,7 @@ class ActiveSonarSimulator(SonarArraySimulatorBase):
                     spectrum[:, band] += echo
 
             waveform = ifft(spectrum, axis=1)[:, :num_samples]
-            noise = self._generate_noise(receiver.array.num_sensors, num_samples)
+            noise = self._generate_noise(receiver.array.num_sensors, num_samples, timestamp)
             if noise is not None:
                 waveform = waveform + noise
             beamformed, bearings = self._beamform_if_configured(timestamp, waveform)

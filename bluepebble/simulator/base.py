@@ -14,7 +14,6 @@ from stonesoup.base import Property
 from stonesoup.simulator.base import SensorSimulator
 
 from ..models.propagation import AcousticPropagationModel
-from ..signal.random import RandomSignal
 from ..sigproc.base import Beamformer
 from ..sigproc.steering import SteeringCalculator
 from ..types.sensordata import PassiveSonarSensorData
@@ -24,6 +23,7 @@ if TYPE_CHECKING:
     from stonesoup.types.state import State
 
     from ..arrays import PlatformState, SensorArray
+    from ..signal import CrossSpectralNoiseSignal, RandomSignal, SpatialNoiseSignal
 
 ComplexArray: TypeAlias = NDArray[np.complexfloating[Any, Any]]
 FloatArray: TypeAlias = NDArray[np.float64]
@@ -45,9 +45,11 @@ class SonarArraySimulatorBase(SensorSimulator):
         default=None,
         doc="Sensor array to simulate, mounted on a platform",
     )
-    noise_model: RandomSignal | None = Property(
+    noise_model: "RandomSignal | CrossSpectralNoiseSignal | SpatialNoiseSignal | None" = Property(
         default=None,
-        doc="Stochastic signal model (optional)",
+        doc="Ambient noise model (optional). A "
+        ":class:`~bluepebble.signal.SpatialNoiseSignal` is given the sensor positions at each "
+        "timestamp; the other models are given only the number of sensors",
     )
     beamformer: Beamformer | None = Property(
         default=None,
@@ -208,6 +210,7 @@ class SonarArraySimulatorBase(SensorSimulator):
         self,
         num_sensors: int,
         num_samples: int,
+        timestamp: datetime | None = None,
     ) -> ComplexArray | None:
         """Generate and shape noise for a sensor snapshot.
 
@@ -217,6 +220,8 @@ class SonarArraySimulatorBase(SensorSimulator):
             Number of sensor channels.
         num_samples : int
             Required number of samples per channel.
+        timestamp : datetime, optional
+            Snapshot timestamp, needed by noise models that depend on the sensor positions.
 
         Returns
         -------
@@ -225,10 +230,24 @@ class SonarArraySimulatorBase(SensorSimulator):
             model is configured.
 
         """
-        if not self.noise_model:
+        noise_model: Any = self.noise_model
+        if not noise_model:
             return None
 
-        noise = self.noise_model.generate(num_sensors, num_samples=num_samples)
+        # Looked up rather than type-checked, so noise models that only have generate() (custom
+        # classes, test doubles) are called exactly as before.
+        generate_at = getattr(noise_model, "generate_at", None)
+        if generate_at is not None:
+            if timestamp is None:
+                raise ValueError("Noise that depends on sensor positions needs a timestamp")
+            positions = self._platform_state_at(timestamp).array.state_vector
+            return generate_at(
+                np.asarray(positions, dtype=np.float64).T,
+                num_samples=num_samples,
+                demodulation_frequency_hz=self._demodulation_frequency_hz(),
+            )
+
+        noise = noise_model.generate(num_sensors, num_samples=num_samples)
 
         if noise.shape[1] > num_samples:
             return noise[:, :num_samples]

@@ -27,13 +27,16 @@ pytest --collect-only -q
 
 ### Signal models and utilities
 
-`tests/test_signal_utils.py`, `tests/test_signal_base.py`, `tests/test_signal_models.py`, `tests/test_signal_anthropogenic.py`, `tests/test_signal_one_sided.py`, `tests/test_signal_biological.py`, `tests/test_signal_shrimp_colony.py`, `tests/test_signal_active.py`
+`tests/test_signal_utils.py`, `tests/test_signal_base.py`, `tests/test_signal_models.py`, `tests/test_signal_anthropogenic.py`, `tests/test_signal_one_sided.py`, `tests/test_signal_biological.py`, `tests/test_signal_shrimp_colony.py`, `tests/test_signal_active.py`, `tests/test_signal_cross_spectral.py`, `tests/test_signal_spatial.py`
 
 - STFT utilities, inverse-STFT round-trip behaviour and fade helpers
 - `analytic_signal`: no negative-frequency power for even and odd lengths, a cosine against its
   complex exponential, the real part and RMS kept, and the documented loss at 0 Hz
 - source waveform padding, truncation and shape checks
 - ambient-noise helpers
+- isotropic noise: spherical and cylindrical coherence against integration over directions,
+  the generated noise's level and coherence at passband and baseband, no negative-frequency
+  power, and coherence factors reused until the array changes shape
 - anthropogenic source synthesis from each source's metadata
 - the ship sources as one-sided waveforms: no negative-frequency power for even and odd
   lengths, complex RMS at the stated tonal, noise and recording levels, the tonal's power
@@ -179,6 +182,12 @@ pytest --collect-only -q
   sensor's waveform against the source delayed and spread, power against the source's power
   over range squared, no negative-frequency power at the sensors, and a beamformed peak at
   its bearing over the default band with delay-and-sum and MVDR
+
+`tests/test_simulator_spatial_noise.py`
+
+- isotropic noise at its stated level and coherence through the discrete, STFT,
+  fractional-delay, active and channel-filter simulators, following an array that changes shape,
+  with steady power where noise blocks are joined
 
 `tests/test_simulator_biological.py`
 
