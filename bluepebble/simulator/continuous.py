@@ -1103,6 +1103,7 @@ class ContinuousSTFTPassiveSonarArraySimulator(PassiveSonarArraySimulatorBase):
             noise = self._generate_noise(
                 num_sensors=ctx.num_sensors,
                 num_samples=sensor_signals.shape[1],
+                timestamp=timestamp,
             )
             if noise is not None:
                 sensor_signals += noise
@@ -1364,6 +1365,7 @@ class ContinuousFractionalDelayPassiveSonarArraySimulator(PassiveSonarArraySimul
             noise = self._generate_noise(
                 num_sensors=num_sensors,
                 num_samples=sensor_signals.shape[1],
+                timestamp=timestamp,
             )
             if noise is not None:
                 sensor_signals += noise
@@ -1529,6 +1531,37 @@ class ContinuousChannelFilterPassiveSonarArraySimulator(PassiveSonarArraySimulat
     def _elapsed_s(self, timestamp: datetime) -> float:
         """Convert an absolute time to seconds from ``start_time``."""
         return (timestamp - self.start_time).total_seconds()
+
+    def _sensor_positions(self, times_s: FloatArray) -> FloatArray:
+        """Sensor positions ``(T, 3, S)`` at times from ``start_time``."""
+        times_s = np.asarray(times_s, dtype=np.float64).reshape(-1)
+        history = getattr(self._array(), "platform_history", None)
+        if history:
+            # A towed array is only known at the times it was moved to; interpolate.
+            cache = getattr(self, "_platform_cache", None)
+            if cache is None or cache[0] is not history or cache[1] != len(history):
+                ordered = sorted(history, key=lambda state: state.timestamp)
+                stamps = np.array([self._elapsed_s(state.timestamp) for state in ordered])
+                positions = np.stack(
+                    [np.asarray(state.array.state_vector, dtype=np.float64) for state in ordered]
+                )
+                cache = (history, len(history), stamps, positions)
+                self._platform_cache = cache
+            stamps, positions = cache[2], cache[3]
+            if stamps.size == 1:
+                return np.repeat(positions, times_s.size, axis=0)
+            upper = np.clip(np.searchsorted(stamps, times_s), 1, stamps.size - 1)
+            lower = upper - 1
+            weight = np.clip((times_s - stamps[lower]) / (stamps[upper] - stamps[lower]), 0.0, 1.0)
+            return (
+                positions[lower] * (1.0 - weight)[:, None, None]
+                + positions[upper] * weight[:, None, None]
+            )
+        out = []
+        for time_s in times_s:
+            state = self._platform_state_at(self.start_time + timedelta(seconds=float(time_s)))
+            out.append(np.asarray(state.array.state_vector, dtype=np.float64))
+        return np.stack(out)
 
     def compute_channel_history(self, path_index: int) -> ChannelHistory:
         """Compute one source's channel at each state of its ground-truth path.
@@ -1809,10 +1842,28 @@ class ContinuousChannelFilterPassiveSonarArraySimulator(PassiveSonarArraySimulat
             output = output * np.asarray(self.sensor_gains, dtype=np.float64)[:, np.newaxis]
 
         if include_noise:
-            noise = self._generate_noise(num_sensors, num_output)
+            noise = self._render_noise(num_sensors, num_output)
             if noise is not None:
                 output = output + noise
         return output
+
+    def _render_noise(self, num_sensors: int, num_output: int) -> ComplexArray | None:
+        """Render the noise for the whole run, following the array if the model needs it."""
+        generate_blocks = getattr(self.noise_model, "generate_blocks", None)
+        if generate_blocks is None:
+            return self._generate_noise(num_sensors, num_output)
+        # The geometry is sampled at the snapshot centres, where beamforming also reads it.
+        size = int(round(self.snapshot_duration_s * self._output_rate_hz()))
+        num_snapshots = num_output // size
+        centres_s = np.asarray(
+            (np.arange(num_snapshots) + 0.5) * self.snapshot_duration_s
+            if num_snapshots
+            else [0.5 * self.duration_s],
+            dtype=np.float64,
+        )
+        return generate_blocks(
+            self._sensor_positions(centres_s).swapaxes(1, 2), centres_s, num_samples=num_output
+        )
 
     def _output_rate_hz(self) -> float:
         """Return the output sampling rate: the sources', or the noise model's without any."""

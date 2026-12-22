@@ -51,7 +51,7 @@ Implemented capabilities include:
 - Bow, flank and single-sensor arrays mounted on a platform, and sonobuoys
 - Acoustic propagation, from analytical spreading laws to ray tracing with rtrs or Bellhop, with Thorp seawater absorption in Bellhop
 - Environments built from analytical profiles or measured bathymetry and sound-speed data
-- Source and noise synthesis, including biological, anthropogenic and ownship noise
+- Source and noise synthesis, including biological, anthropogenic and ownship noise, and isotropic or directional ambient noise
 - Delay-and-sum and MVDR (Minimum Variance Distortionless Response) beamforming, single-band or multiband, steered in bearing and elevation
 - Active sonar: CW and LFM pulses, target scattering, monostatic and bistatic echoes at passband or complex baseband, and matched filtering
 - CFAR (Constant False Alarm Rate) detection in bearing for passive sonar and in range for active sonar, calibrated from noise or with a fixed threshold, with performance metrics

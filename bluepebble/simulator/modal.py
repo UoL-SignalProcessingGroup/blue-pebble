@@ -1,7 +1,6 @@
 """Broadband passive sonar simulation in a range-independent normal-mode waveguide."""
 
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 
 import numpy as np
@@ -146,37 +145,6 @@ class ContinuousModalPassiveSonarArraySimulator(ContinuousChannelFilterPassiveSo
                 f"KrakenModalPropagationModel, got {type(model).__name__}"
             )
         return model
-
-    def _sensor_positions(self, times_s: FloatArray) -> FloatArray:
-        """Sensor positions ``(T, 3, S)`` at times from ``start_time``."""
-        times_s = np.asarray(times_s, dtype=np.float64).reshape(-1)
-        history = getattr(self._array(), "platform_history", None)
-        if history:
-            # A towed array is only known at the times it was moved to; interpolate.
-            cache = getattr(self, "_platform_cache", None)
-            if cache is None or cache[0] is not history or cache[1] != len(history):
-                ordered = sorted(history, key=lambda state: state.timestamp)
-                stamps = np.array([self._elapsed_s(state.timestamp) for state in ordered])
-                positions = np.stack(
-                    [np.asarray(state.array.state_vector, dtype=np.float64) for state in ordered]
-                )
-                cache = (history, len(history), stamps, positions)
-                self._platform_cache = cache
-            stamps, positions = cache[2], cache[3]
-            if stamps.size == 1:
-                return np.repeat(positions, times_s.size, axis=0)
-            upper = np.clip(np.searchsorted(stamps, times_s), 1, stamps.size - 1)
-            lower = upper - 1
-            weight = np.clip((times_s - stamps[lower]) / (stamps[upper] - stamps[lower]), 0.0, 1.0)
-            return (
-                positions[lower] * (1.0 - weight)[:, None, None]
-                + positions[upper] * weight[:, None, None]
-            )
-        out = []
-        for time_s in times_s:
-            state = self._platform_state_at(self.start_time + timedelta(seconds=float(time_s)))
-            out.append(np.asarray(state.array.state_vector, dtype=np.float64))
-        return np.stack(out)
 
     def _path_track(self, path_index: int) -> tuple[FloatArray, FloatArray]:
         """Return a path's state times from ``start_time`` and positions ``(N, 3)``."""

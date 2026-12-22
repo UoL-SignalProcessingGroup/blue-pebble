@@ -24,6 +24,13 @@ from .random import (
     isotropic_coherence,
     power_law_psd,
 )
+from .spatial import (
+    DirectionalNoiseField,
+    IsotropicNoiseField,
+    NoiseField,
+    NoiseLobe,
+    SpatialNoiseSignal,
+)
 from .utils import analytic_signal, apply_fade_in, apply_fade_out, compute_stft, inverse_stft
 
 __all__ = [
@@ -43,6 +50,11 @@ __all__ = [
     "CrossSpectralNoiseSignal",
     "isotropic_coherence",
     "power_law_psd",
+    "NoiseField",
+    "IsotropicNoiseField",
+    "DirectionalNoiseField",
+    "NoiseLobe",
+    "SpatialNoiseSignal",
     "AnthropogenicSignal",
     "SyntheticAnthropogenicSignal",
     "RecordedAnthropogenicSignal",

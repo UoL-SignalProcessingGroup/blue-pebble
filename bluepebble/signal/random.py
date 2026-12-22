@@ -1,12 +1,17 @@
 """Stochastic signal generation models for sensor arrays."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
+from typing import TypeVar
 
 import numpy as np
+from numpy.typing import NDArray
 from stonesoup.base import Property
 
 from .._seed import _spawn_rng
 from .base import ComplexArray, FloatArray, Signal
+
+SampleT = TypeVar("SampleT", np.float64, np.complex128)
 
 
 class RandomSignal(Signal, ABC):
@@ -223,6 +228,8 @@ def isotropic_coherence(
 ) -> FloatArray:
     """Return the 3D isotropic noise coherence ``sinc(2 f d / c)``, shape ``(F, M, M)``.
 
+    ``element_positions_m`` has shape ``(M,)`` for a line array or ``(M, 3)`` for any other.
+
     References
     ----------
     .. [CS1] Cron, B. F. and Sherman, C. H. "Spatial-correlation functions for various
@@ -230,9 +237,59 @@ def isotropic_coherence(
 
     """
     positions = np.asarray(element_positions_m, dtype=np.float64)
-    separations = np.abs(positions[:, np.newaxis] - positions[np.newaxis, :])
+    if positions.ndim == 1:
+        separations = np.abs(positions[:, np.newaxis] - positions[np.newaxis, :])
+    elif positions.ndim == 2 and positions.shape[1] == 3:
+        separations = np.linalg.norm(positions[:, np.newaxis] - positions[np.newaxis, :], axis=-1)
+    else:
+        raise ValueError(
+            f"element_positions_m must have shape (M,) or (M, 3), not {positions.shape}"
+        )
     frequencies = np.asarray(frequencies_hz, dtype=np.float64)
     return np.sinc(2.0 * frequencies[:, None, None] * separations[None] / sound_speed_mps)
+
+
+def _colouring_factors(table: NDArray) -> NDArray:
+    """Factor each cross-spectrum ``S`` as ``L L^H``, allowing rank deficiency."""
+    hermitian = 0.5 * (table + table.conj().swapaxes(-1, -2))
+    eigenvalues, eigenvectors = np.linalg.eigh(hermitian)
+    # L = V sqrt(lambda), with rounding-error negative eigenvalues clipped to zero.
+    return eigenvectors * np.sqrt(np.clip(eigenvalues, 0.0, None))[..., np.newaxis, :]
+
+
+def _colour_bins(colouring: NDArray, nearest: NDArray[np.intp], white: NDArray) -> NDArray:
+    """Colour white bins ``(M, K)``, bin ``k`` by table entry ``nearest[k]``, which is sorted."""
+    coloured = np.empty_like(white)
+    # nearest is sorted, so each table entry colours one contiguous run of bins.
+    run_edges = np.searchsorted(nearest, np.arange(len(colouring) + 1))
+    for entry, (start, stop) in enumerate(zip(run_edges[:-1], run_edges[1:], strict=True)):
+        if start < stop:
+            coloured[:, start:stop] = colouring[entry] @ white[:, start:stop]
+    return coloured
+
+
+def _crossfade_blocks(
+    render_block: Callable[[int, int], NDArray[SampleT]],
+    block_times_s: FloatArray,
+    times_s: FloatArray,
+    output: NDArray[SampleT],
+) -> NDArray[SampleT]:
+    """Add independent noise blocks to ``output``, each weighted by a root-triangular window.
+
+    ``render_block(block, num_samples)`` returns one block's noise. The triangles between
+    neighbouring block centres sum to one, so the power is steady across each join.
+    """
+    num_blocks = len(block_times_s)
+    for block in range(num_blocks):
+        # One at this block's centre, zero at its neighbours', linear between.
+        weight = np.interp(times_s, block_times_s, np.eye(num_blocks)[block])
+        occupied = np.flatnonzero(weight > 0.0)
+        if occupied.size == 0:
+            continue
+        # Render only the span this block contributes to.
+        first, last = int(occupied[0]), int(occupied[-1]) + 1
+        output[:, first:last] += render_block(block, last - first) * np.sqrt(weight[first:last])
+    return output
 
 
 class CrossSpectralNoiseSignal(Signal):
@@ -290,7 +347,7 @@ class CrossSpectralNoiseSignal(Signal):
                 f"csd shape {table.shape} does not match {num_frequencies} frequencies"
             )
         self._num_table_sensors = num_rows
-        self._colouring = self._colouring_factors(table)
+        self._colouring = _colouring_factors(table)
 
     def _with_block_axis(self, table: ComplexArray) -> ComplexArray:
         """Return the table as ``(B, F, M, M)``, checking it against ``block_times_s``."""
@@ -303,14 +360,6 @@ class CrossSpectralNoiseSignal(Signal):
         if self.block_times_s is None or np.size(self.block_times_s) != table.shape[0]:
             raise ValueError("block_times_s must give one centre time per block")
         return table
-
-    @staticmethod
-    def _colouring_factors(table: ComplexArray) -> ComplexArray:
-        """Factor each cross-spectrum as ``L L^H``, allowing rank deficiency."""
-        hermitian = 0.5 * (table + table.conj().swapaxes(-1, -2))
-        eigenvalues, eigenvectors = np.linalg.eigh(hermitian)
-        # L = V sqrt(lambda), with rounding-error negative eigenvalues clipped to zero.
-        return eigenvectors * np.sqrt(np.clip(eigenvalues, 0.0, None))[..., np.newaxis, :]
 
     def _times_s(self, num_samples: int) -> FloatArray:
         """Return the sample times in seconds."""
@@ -336,38 +385,11 @@ class CrossSpectralNoiseSignal(Signal):
             self._rng.standard_normal(shape) + 1j * self._rng.standard_normal(shape)
         ) / np.sqrt(2.0)
 
-        # nearest is sorted, so each table entry colours one contiguous run of bins.
-        colouring = self._colouring[block]
-        run_edges = np.searchsorted(nearest, np.arange(len(colouring) + 1))
         spectrum = np.zeros((num_sensors, num_samples // 2 + 1), dtype=np.complex64)
-        for entry, (start, stop) in enumerate(zip(run_edges[:-1], run_edges[1:], strict=True)):
-            if start < stop:
-                spectrum[:, bins[start:stop]] = colouring[entry] @ white[:, start:stop]
+        spectrum[:, bins] = _colour_bins(self._colouring[block], nearest, white)
 
         scale = np.sqrt(num_samples * self.sampling_rate_hz / 2.0)  # E|X_k|^2 = N fs S / 2
         return np.fft.irfft(spectrum * scale, n=num_samples, axis=1)
-
-    def _render_crossfaded(self, num_samples: int) -> FloatArray:
-        """Sum the blocks, each weighted by the square root of a triangular window.
-
-        The triangles between neighbouring block centres sum to one, so the power is steady
-        across each join.
-        """
-        num_blocks = self._colouring.shape[0]
-        times_s = self._times_s(num_samples)
-        centres_s = np.asarray(self.block_times_s, dtype=np.float64)
-        output = np.zeros((self._num_table_sensors, num_samples))
-        for block in range(num_blocks):
-            # One at this block's centre, zero at its neighbours', linear between.
-            weight = np.interp(times_s, centres_s, np.eye(num_blocks)[block])
-            occupied = np.flatnonzero(weight > 0.0)
-            if occupied.size == 0:
-                continue
-            # Render only the span this block contributes to.
-            first, last = int(occupied[0]), int(occupied[-1]) + 1
-            block_noise = self._render_block(block, last - first)
-            output[:, first:last] += block_noise * np.sqrt(weight[first:last])
-        return output
 
     def generate(self, num_sensors: int = 1, num_samples: int | None = None) -> FloatArray:
         """Return real noise, shape ``(num_sensors, num_samples)``."""
@@ -380,7 +402,12 @@ class CrossSpectralNoiseSignal(Signal):
         if self._colouring.shape[0] == 1:
             output = self._render_block(0, n)
         else:
-            output = self._render_crossfaded(n)
+            output = _crossfade_blocks(
+                self._render_block,
+                np.asarray(self.block_times_s, dtype=np.float64),
+                self._times_s(n),
+                np.zeros((self._num_table_sensors, n)),
+            )
 
         if self.gain_times_s is not None and self.gain_db is not None:
             gain_db = np.interp(self._times_s(n), self.gain_times_s, self.gain_db)
