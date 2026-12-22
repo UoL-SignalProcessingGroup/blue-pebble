@@ -57,19 +57,23 @@ def _rotated(positions: np.ndarray, angle_rad: float) -> np.ndarray:
     return positions @ np.array([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]])
 
 
+def _sphere(count: int) -> np.ndarray:
+    """Return evenly spread unit vectors, shape ``(3, count)``."""
+    z = 1.0 - (2.0 * np.arange(count) + 1.0) / count
+    azimuth = np.pi * (1.0 + np.sqrt(5.0)) * np.arange(count)
+    horizontal = np.sqrt(1.0 - z**2)
+    return np.stack([horizontal * np.cos(azimuth), horizontal * np.sin(azimuth), z])
+
+
 @pytest.mark.parametrize("geometry", ["spherical", "cylindrical"])
 def test_coherence_is_the_integral_over_directions(bp, geometry) -> None:
     """The closed forms equal a sum of plane waves from evenly spread directions."""
     if geometry == "spherical":
-        count = 100_000
-        z = 1.0 - (2.0 * np.arange(count) + 1.0) / count
-        azimuth = np.pi * (1.0 + np.sqrt(5.0)) * np.arange(count)
+        directions = _sphere(100_000)
     else:
-        count = 1000
-        z = np.zeros(count)
-        azimuth = 2.0 * np.pi * np.arange(count) / count
-    horizontal = np.sqrt(1.0 - z**2)
-    directions = np.stack([horizontal * np.cos(azimuth), horizontal * np.sin(azimuth), z])
+        azimuth = 2.0 * np.pi * np.arange(1000) / 1000
+        directions = np.stack([np.cos(azimuth), np.sin(azimuth), np.zeros(1000)])
+    count = directions.shape[1]
 
     field = bp.signal.IsotropicNoiseField(geometry=geometry)
     frequencies = np.array([150.0, 750.0])
@@ -191,6 +195,158 @@ def test_blocks_with_one_shape_are_not_joined(bp) -> None:
         _noise(bp).generate_blocks(blocks, np.array([0.5, 1.5]), num_samples=4000),
         _noise(bp).generate_at(POSITIONS, num_samples=4000),
     )
+
+
+@pytest.mark.parametrize(
+    ("width_deg", "azimuth_deg", "elevation_deg"),
+    [(10.0, 40.0, 0.0), (60.0, -120.0, 35.0), (360.0, 170.0, -80.0)],
+)
+def test_lobe_coherence_is_the_integral_over_directions(
+    bp, width_deg, azimuth_deg, elevation_deg
+) -> None:
+    """The closed form equals a weighted sum of plane waves, with the steering sign."""
+    lobe = bp.signal.NoiseLobe(
+        azimuth_rad=np.deg2rad(azimuth_deg),
+        elevation_rad=np.deg2rad(elevation_deg),
+        half_power_width_rad=np.deg2rad(width_deg),
+    )
+    directions = _sphere(200_000)
+    density = np.exp(lobe.concentration * (lobe.direction @ directions - 1.0))
+    field = bp.signal.DirectionalNoiseField(lobes=[lobe])
+    frequencies = np.array([150.0, 750.0])
+    coherence = field.coherence(frequencies, POSITIONS, SOUND_SPEED)
+    for frequency, matrix in zip(frequencies, coherence, strict=True):
+        waves = np.exp(2j * np.pi * frequency / SOUND_SPEED * POSITIONS @ directions)
+        expected = (waves * density) @ waves.conj().T / density.sum()
+        np.testing.assert_allclose(matrix, expected, atol=1e-5)
+
+
+def test_lobe_has_half_its_peak_density_at_its_half_power_width(bp) -> None:
+    """The stated width is the full angle between half-density directions."""
+    width = np.deg2rad(30.0)
+    lobe = bp.signal.NoiseLobe(azimuth_rad=0.0, half_power_width_rad=width)
+    density = np.exp(lobe.concentration * (np.cos(width / 2.0) - 1.0))
+    assert density == pytest.approx(0.5)
+
+
+def test_very_narrow_lobe_is_a_plane_wave(bp) -> None:
+    """A tiny width neither overflows nor loses precision."""
+    lobe = bp.signal.NoiseLobe(
+        azimuth_rad=0.7, elevation_rad=0.2, half_power_width_rad=np.deg2rad(1e-3)
+    )
+    coherence = lobe.coherence(np.array([700.0]), POSITIONS, SOUND_SPEED)[0]
+    wave = np.exp(2j * np.pi * 700.0 / SOUND_SPEED * POSITIONS @ lobe.direction)
+    np.testing.assert_allclose(coherence, np.outer(wave, wave.conj()), atol=1e-6)
+
+
+def _two_lobes(bp, **overrides):
+    """Return a narrow and a broad lobe over an isotropic background."""
+    kwargs = dict(
+        lobes=[
+            bp.signal.NoiseLobe(azimuth_rad=0.5, half_power_width_rad=0.2, weight=3.0),
+            bp.signal.NoiseLobe(
+                azimuth_rad=-2.0, elevation_rad=0.6, half_power_width_rad=1.0, weight=1.0
+            ),
+        ],
+        isotropic_fraction=0.2,
+    )
+    kwargs.update(overrides)
+    return bp.signal.DirectionalNoiseField(**kwargs)
+
+
+def test_field_is_its_parts_weighted_by_their_power(bp) -> None:
+    """Lobes share what the background leaves, so the diagonal stays one."""
+    field = _two_lobes(bp)
+    args = (np.array([300.0]), POSITIONS, SOUND_SPEED)
+    expected = (
+        0.2 * bp.signal.isotropic_coherence(*args)
+        + 0.6 * field.lobes[0].coherence(*args)
+        + 0.2 * field.lobes[1].coherence(*args)
+    )
+    coherence = field.coherence(*args)
+    np.testing.assert_allclose(coherence, expected)
+    np.testing.assert_allclose(np.diagonal(coherence, axis1=1, axis2=2), 1.0)
+
+
+def test_fully_isotropic_directional_field_is_the_isotropic_field(bp) -> None:
+    """With no power in the lobes the noise is the isotropic model's, sample for sample."""
+    field = _two_lobes(bp, isotropic_fraction=1.0)
+    np.testing.assert_array_equal(
+        _noise(bp, field).generate_at(POSITIONS, num_samples=1000),
+        _noise(bp).generate_at(POSITIONS, num_samples=1000),
+    )
+
+
+def test_directional_noise_has_the_stated_density_and_coherence(bp) -> None:
+    """Generated noise has the field's complex coherence and the same level at every sensor."""
+    field = _two_lobes(bp)
+    x = _noise(bp, field).generate_at(POSITIONS + [5e3, -2e4, -100.0])
+    for frequency in (200.0, 700.0):
+        expected = PSD * field.coherence(np.array([frequency]), POSITIONS, SOUND_SPEED)[0]
+        np.testing.assert_allclose(_cross_spectrum(x, frequency), expected, atol=0.1 * PSD)
+    np.testing.assert_allclose(np.mean(np.abs(x) ** 2, axis=1), PSD * 700.0, rtol=0.02)
+
+
+@pytest.mark.parametrize("width_deg", [1.0, 15.0, 90.0, 360.0])
+@pytest.mark.parametrize("azimuth_deg", [0.0, 70.0])
+def test_frequency_table_is_fine_enough_for_a_long_array(bp, width_deg, azimuth_deg) -> None:
+    """Between table entries a lobe's coherence is right to 0.02, even at endfire."""
+    positions = np.zeros((40, 3))
+    positions[:, 0] = 1.5 * np.arange(40)
+    lobe = bp.signal.NoiseLobe(
+        azimuth_rad=np.deg2rad(azimuth_deg), half_power_width_rad=np.deg2rad(width_deg)
+    )
+    noise = _noise(bp, bp.signal.DirectionalNoiseField(lobes=[lobe]))
+    (component,) = noise.field._components()
+    grid_hz, (factors,) = noise._factors([component], positions, BAND_HZ)
+    # The bins furthest from an entry are half way between two.
+    entries = np.arange(0, grid_hz.size - 1, 37)
+    frequencies = 0.5 * (grid_hz[entries] + grid_hz[entries + 1])
+    delays_s = positions @ component.phase_direction / SOUND_SPEED
+    phase = np.exp(2j * np.pi * frequencies[:, None] * delays_s)
+    coloured = phase[:, :, None] * factors[entries]
+    rendered = coloured @ coloured.conj().swapaxes(1, 2)
+    exact = lobe.coherence(frequencies, positions, SOUND_SPEED)
+    assert np.abs(rendered - exact).max() < 0.02
+
+
+def test_turning_the_array_refactors_directional_noise(bp, monkeypatch) -> None:
+    """Unlike isotropic noise, a lobe looks different to an array that has turned."""
+    calls = []
+    factor = bp.spatial._colouring_factors
+    monkeypatch.setattr(
+        bp.spatial, "_colouring_factors", lambda table: calls.append(1) or factor(table)
+    )
+    noise = _noise(bp, _two_lobes(bp))
+    noise.generate_at(POSITIONS, num_samples=500)
+    noise.generate_at(POSITIONS + 100.0, num_samples=500)
+    assert len(calls) == 3
+    noise.generate_at(_rotated(POSITIONS, 1.0), num_samples=500)
+    assert len(calls) == 6
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"half_power_width_rad": 0.0}, "half_power_width_rad"),
+        ({"half_power_width_rad": 7.0}, "half_power_width_rad"),
+        ({"elevation_rad": 2.0}, "elevation_rad"),
+        ({"azimuth_rad": np.nan}, "azimuth_rad"),
+        ({"weight": 0.0}, "weight"),
+    ],
+)
+def test_invalid_lobes_are_rejected(bp, overrides, message) -> None:
+    """Out-of-range lobe settings are rejected."""
+    with pytest.raises(ValueError, match=message):
+        bp.signal.NoiseLobe(**{"azimuth_rad": 0.0, "half_power_width_rad": 0.5, **overrides})
+
+
+def test_invalid_directional_fields_are_rejected(bp) -> None:
+    """A field needs a lobe and a fraction between zero and one."""
+    with pytest.raises(ValueError, match="at least one"):
+        bp.signal.DirectionalNoiseField(lobes=[])
+    with pytest.raises(ValueError, match="isotropic_fraction"):
+        _two_lobes(bp, isotropic_fraction=1.5)
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,9 @@ on beamformed output and downstream detection counts.
 The comparison is useful when tuning detector operating points in realistic
 pipelines, where self-noise can produce bearing-dependent clutter that is not
 present in ambient-only simulations.
+
+For ambient noise that itself depends on bearing, see
+:ref:`sphx_glr_auto_examples_simulating_directional_noise.py`.
 """  # noqa: D205, D212, D400, D415
 
 # %%

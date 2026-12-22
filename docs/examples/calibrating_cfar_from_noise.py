@@ -22,6 +22,9 @@ Three thresholds are compared for each beamformer domain and ambient spectrum:
 - **Effective looks**: the Gamma model with looks estimated from the same noise by
   :func:`~bluepebble.detector.estimate_effective_looks_per_frame`.
 - **Noise calibration**: :meth:`~bluepebble.detector.NoiseCalibrator.calibrate_from_noise`.
+
+The noise here is independent between sensors. For noise that is not, see
+:ref:`sphx_glr_auto_examples_simulating_directional_noise.py`.
 """  # noqa: D205, D212, D400, D415
 # sphinx_gallery_skip_execution = True
 

@@ -1,6 +1,8 @@
 """Ambient noise that is correlated between sensors according to where they are."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
@@ -19,7 +21,7 @@ from .random import (
 
 # The coherence table's frequency step is this fraction of c / aperture, the scale over which
 # coherence varies with frequency. A bin takes its nearest entry, at most half a step away, which
-# changes the isotropic coherence by less than 0.01.
+# changes the coherence of isotropic noise, or of a lobe with its phase removed, by about 0.01.
 _FREQUENCY_STEP_FRACTION = 1.0 / 16.0
 
 # Factors are reused while no sensor separation has changed by more than this fraction of the
@@ -30,6 +32,21 @@ _GEOMETRY_TOLERANCE_WAVELENGTHS = 1e-3
 def _separations(positions_m: FloatArray) -> FloatArray:
     """Return the distance between every pair of positions, shape ``(M, M)``."""
     return np.linalg.norm(positions_m[:, np.newaxis] - positions_m[np.newaxis, :], axis=-1)
+
+
+@dataclass(frozen=True)
+class _FieldComponent:
+    """One independent part of a field, with the fast phase taken out of its coherence.
+
+    The part's coherence is ``coherence`` times ``exp(j 2 pi f s . (p_i - p_j) / c)``, where
+    ``s`` is ``phase_direction``. A narrow lobe's coherence turns quickly with frequency, almost
+    all of it in that phase. The renderer applies the phase exactly at every bin, so it only has
+    to tabulate the slowly varying rest.
+    """
+
+    fraction: float
+    coherence: Callable[[FloatArray, FloatArray, float], NDArray]
+    phase_direction: FloatArray | None = None
 
 
 class NoiseField(Base, ABC):
@@ -76,6 +93,10 @@ class NoiseField(Base, ABC):
         """Return what the coherence depends on: by default, positions relative to the first."""
         return element_positions_m - element_positions_m[0]
 
+    def _components(self) -> list[_FieldComponent]:
+        """Return the independent parts to render the field from, by default all of it."""
+        return [_FieldComponent(1.0, self.coherence)]
+
 
 class IsotropicNoiseField(NoiseField):
     r"""Noise arriving equally from every direction.
@@ -121,6 +142,184 @@ class IsotropicNoiseField(NoiseField):
         return _separations(element_positions_m)
 
 
+class NoiseLobe(Base):
+    r"""A direction that ambient noise is concentrated around, such as a shipping lane's.
+
+    The power density over direction :math:`\mathbf{u}` is a von Mises-Fisher distribution, the
+    counterpart of a Gaussian on the sphere, about the lobe's direction
+    :math:`\boldsymbol{\mu}`:
+
+    .. math::
+
+        D(\mathbf{u}) \propto e^{\kappa \boldsymbol{\mu} \cdot \mathbf{u}}, \qquad
+        \kappa = \frac{\ln 2}{1 - \cos(w / 2)}
+
+    with :math:`w` the full width between the directions at half the peak density. The lobe is
+    round: it is as wide in elevation as in azimuth.
+    """
+
+    azimuth_rad: float = Property(
+        doc="World azimuth the noise arrives from, in radians anticlockwise from +x",
+    )
+    half_power_width_rad: float = Property(
+        doc="Full angle between the half-power directions, in radians, in (0, 2 pi]",
+    )
+    elevation_rad: float = Property(
+        default=0.0,
+        doc="Elevation the noise arrives from, in radians up from the horizontal, in "
+        "[-pi/2, pi/2]",
+    )
+    weight: float = Property(default=1.0, doc="Power relative to the field's other lobes")
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Initialise the lobe and check its shape."""
+        super().__init__(*args, **kwargs)
+        if not np.isfinite(self.azimuth_rad):
+            raise ValueError("azimuth_rad must be finite")
+        if not 0.0 < self.half_power_width_rad <= 2.0 * np.pi:
+            raise ValueError(
+                f"half_power_width_rad ({self.half_power_width_rad}) must be in (0, 2 pi]"
+            )
+        if not abs(self.elevation_rad) <= np.pi / 2.0:
+            raise ValueError(f"elevation_rad ({self.elevation_rad}) must be in [-pi/2, pi/2]")
+        if not (self.weight > 0.0 and np.isfinite(self.weight)):
+            raise ValueError(f"weight ({self.weight}) must be positive and finite")
+
+    @property
+    def direction(self) -> FloatArray:
+        """Unit vector towards the direction the noise arrives from, shape ``(3,)``."""
+        horizontal = np.cos(self.elevation_rad)
+        return np.array(
+            [
+                horizontal * np.cos(self.azimuth_rad),
+                horizontal * np.sin(self.azimuth_rad),
+                np.sin(self.elevation_rad),
+            ]
+        )
+
+    @property
+    def concentration(self) -> float:
+        r"""The von Mises-Fisher concentration :math:`\kappa`."""
+        # 1 - cos(w / 2), written to keep its precision for narrow lobes.
+        return float(np.log(2.0) / (2.0 * np.sin(self.half_power_width_rad / 4.0) ** 2))
+
+    @property
+    def _mean_direction(self) -> FloatArray:
+        """The average of the arrival directions, shorter than a unit vector for wide lobes."""
+        kappa = self.concentration
+        return (1.0 / np.tanh(kappa) - 1.0 / kappa) * self.direction
+
+    def coherence(
+        self, frequencies_hz: FloatArray, element_positions_m: FloatArray, sound_speed_mps: float
+    ) -> ComplexArray:
+        """Return this lobe's coherence between sensors, as for :meth:`NoiseField.coherence`."""
+        kappa = self.concentration
+        offsets_m = element_positions_m[:, np.newaxis] - element_positions_m[np.newaxis, :]
+        frequencies = np.asarray(frequencies_hz, dtype=np.float64)[:, np.newaxis, np.newaxis]
+        wavenumbers = 2.0 * np.pi * frequencies / sound_speed_mps
+        # Gamma = sinhc(a) / sinhc(kappa), with a^2 = kappa^2 + excess.
+        excess = -(wavenumbers**2) * np.sum(offsets_m**2, axis=-1) + 2j * kappa * wavenumbers * (
+            offsets_m @ self.direction
+        )
+        a = np.sqrt(kappa**2 + excess)
+        # sinh overflows for narrow lobes, so its growth exp(a - kappa) is taken out, and a - kappa
+        # is found without subtracting two nearly equal numbers.
+        growth = np.exp(excess / (a + kappa))
+        small = np.abs(a) < 1e-8
+        safe = np.where(small, 1.0, a)
+        ratio = np.where(small, 2.0, -np.expm1(-2.0 * safe) / safe)
+        return growth * ratio * kappa / -np.expm1(-2.0 * kappa)
+
+    def _coherence_without_phase(
+        self, frequencies_hz: FloatArray, element_positions_m: FloatArray, sound_speed_mps: float
+    ) -> ComplexArray:
+        """Return the coherence with the phase of a wave from the mean direction removed."""
+        delays_s = element_positions_m @ self._mean_direction / sound_speed_mps
+        phase = np.exp(-2j * np.pi * np.asarray(frequencies_hz)[:, np.newaxis] * delays_s)
+        return (
+            self.coherence(frequencies_hz, element_positions_m, sound_speed_mps)
+            * phase[:, :, np.newaxis]
+            * phase[:, np.newaxis, :].conj()
+        )
+
+
+class DirectionalNoiseField(NoiseField):
+    r"""Anisotropic noise: lobes about chosen directions over an isotropic background.
+
+    A lobe with direction :math:`\boldsymbol{\mu}` and concentration :math:`\kappa` has the
+    coherence below, with :math:`\mathbf{r} = \mathbf{p}_i - \mathbf{p}_j` and
+    :math:`k = 2 \pi f / c`:
+
+    .. math::
+
+        \Gamma_{ij}(f) = \frac{\operatorname{sinhc} a}{\operatorname{sinhc} \kappa}, \qquad
+        a = \sqrt{\kappa^2 - k^2 |\mathbf{r}|^2
+            + 2 j \kappa k \, \boldsymbol{\mu} \cdot \mathbf{r}}, \qquad
+        \operatorname{sinhc} a = \frac{\sinh a}{a}
+
+    which is the normalising constant of the von Mises-Fisher distribution [SN2]_ at a complex
+    argument. It tends to :math:`\operatorname{sinc}(2 f |\mathbf{r}| / c)`, spherically
+    isotropic noise, as :math:`\kappa \to 0`. The field's coherence is the average of its
+    lobes' and its background's, weighted by their share of the power, so the level at a sensor
+    does not depend on the directions.
+
+    Directions are in the world frame, so they stay put as the array turns.
+
+    Assumptions
+    -----------
+    - Those of :class:`NoiseField`.
+    - The directions and shares are the same at every frequency.
+
+    References
+    ----------
+    .. [SN2] Mardia, K. V. and Jupp, P. E. "Directional Statistics." Wiley, Chichester, 2000.
+       Section 9.3.2.
+
+    """
+
+    lobes: Sequence[NoiseLobe] = Property(doc="Directions the noise is concentrated around")
+    isotropic_fraction: float = Property(
+        default=0.0,
+        doc="Fraction of the power that is spherically isotropic, in [0, 1]; the lobes share "
+        "the rest in proportion to their weights",
+    )
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        """Initialise the field and check its shares."""
+        super().__init__(*args, **kwargs)
+        self.lobes = list(self.lobes)
+        if not self.lobes:
+            raise ValueError("lobes must hold at least one NoiseLobe")
+        if not 0.0 <= self.isotropic_fraction <= 1.0:
+            raise ValueError(f"isotropic_fraction ({self.isotropic_fraction}) must be in [0, 1]")
+
+    def coherence(
+        self, frequencies_hz: FloatArray, element_positions_m: FloatArray, sound_speed_mps: float
+    ) -> ComplexArray:
+        """Return the coherence between sensors, as for :meth:`NoiseField.coherence`."""
+        frequencies = np.asarray(frequencies_hz, dtype=np.float64)
+        positions = np.asarray(element_positions_m, dtype=np.float64)
+        background = isotropic_coherence(frequencies, positions, sound_speed_mps)
+        total = (self.isotropic_fraction * background).astype(np.complex128)
+        for lobe, fraction in zip(self.lobes, self._lobe_fractions(), strict=True):
+            total += fraction * lobe.coherence(frequencies, positions, sound_speed_mps)
+        return total
+
+    def _lobe_fractions(self) -> FloatArray:
+        """Return each lobe's fraction of the power."""
+        weights = np.array([lobe.weight for lobe in self.lobes], dtype=np.float64)
+        return (1.0 - self.isotropic_fraction) * weights / weights.sum()
+
+    def _components(self) -> list[_FieldComponent]:
+        """Return the background and each lobe, leaving out any with no power."""
+        components = [_FieldComponent(self.isotropic_fraction, isotropic_coherence)]
+        components += [
+            _FieldComponent(float(fraction), lobe._coherence_without_phase, lobe._mean_direction)
+            for lobe, fraction in zip(self.lobes, self._lobe_fractions(), strict=True)
+        ]
+        return [component for component in components if component.fraction > 0.0]
+
+
 class SpatialNoiseSignal(Signal):
     r"""Gaussian ambient noise with a given spectrum and distribution over direction.
 
@@ -132,9 +331,10 @@ class SpatialNoiseSignal(Signal):
 
         \mathbf{X}_k = \sqrt{N f_s S(f_k)} \, \mathbf{L}(f_k) \, \mathbf{z}_k
 
-    with :math:`\mathbf{z}_k` unit complex Gaussian. Output is one-sided, like the waveform of a
-    :class:`~bluepebble.signal.SourceSignal`: all of :math:`S` is at positive frequencies, and
-    the real pressure is :math:`\sqrt{2} \operatorname{Re}\{x\}`.
+    with :math:`\mathbf{z}_k` unit complex Gaussian. The lobes and background of a
+    :class:`DirectionalNoiseField` are generated separately and summed. Output is one-sided,
+    like the waveform of a :class:`~bluepebble.signal.SourceSignal`: all of :math:`S` is at
+    positive frequencies, and the real pressure is :math:`\sqrt{2} \operatorname{Re}\{x\}`.
 
     Assumptions
     -----------
@@ -202,7 +402,7 @@ class SpatialNoiseSignal(Signal):
         self._cached_geometry: FloatArray | None = None
         self._cached_band_hz = (np.nan, np.nan)
         self._cached_grid_hz: FloatArray = np.empty(0)
-        self._cached_factors: NDArray = np.empty(0)
+        self._cached_factors: list[NDArray] = []
 
     @staticmethod
     def _checked_positions(element_positions_m: FloatArray, ndim: int) -> FloatArray:
@@ -225,9 +425,12 @@ class SpatialNoiseSignal(Signal):
         return first.shape == second.shape and bool(np.all(np.abs(first - second) <= tolerance_m))
 
     def _factors(
-        self, positions_m: FloatArray, band_hz: tuple[float, float]
-    ) -> tuple[FloatArray, NDArray]:
-        """Return the coherence factors over a band, and the frequencies they are at."""
+        self,
+        components: list[_FieldComponent],
+        positions_m: FloatArray,
+        band_hz: tuple[float, float],
+    ) -> tuple[FloatArray, list[NDArray]]:
+        """Return each component's coherence factors over a band, and their frequencies."""
         geometry = self.field._geometry(positions_m)
         if (
             self._cached_geometry is None
@@ -238,8 +441,10 @@ class SpatialNoiseSignal(Signal):
             aperture_m = float(_separations(positions_m).max())
             steps = (high - low) * aperture_m / (_FREQUENCY_STEP_FRACTION * self.sound_speed_mps)
             grid_hz = np.linspace(low, high, int(np.ceil(steps)) + 1)
-            coherence = self.field.coherence(grid_hz, positions_m, self.sound_speed_mps)
-            self._cached_factors = _colouring_factors(coherence)
+            self._cached_factors = [
+                _colouring_factors(component.coherence(grid_hz, positions_m, self.sound_speed_mps))
+                for component in components
+            ]
             self._cached_grid_hz = grid_hz
             self._cached_band_hz = band_hz
             self._cached_geometry = geometry
@@ -287,15 +492,25 @@ class SpatialNoiseSignal(Signal):
         bins = bins[np.argsort(frequencies[bins])]
         band_frequencies = frequencies[bins]
 
-        grid_hz, factors = self._factors(positions, (float(low), float(high)))
+        # Only relative positions matter, and large coordinates would cost the phases precision.
+        positions = positions - positions[0]
+        components = self.field._components()
+        grid_hz, factors = self._factors(components, positions, (float(low), float(high)))
         nearest = np.searchsorted(0.5 * (grid_hz[:-1] + grid_hz[1:]), band_frequencies)
         shape = (num_sensors, bins.size)
-        white = (
-            self._rng.standard_normal(shape) + 1j * self._rng.standard_normal(shape)
-        ) / np.sqrt(2.0)
+        coloured = np.zeros(shape, dtype=np.complex128)
+        for component, factor in zip(components, factors, strict=True):
+            white = (
+                self._rng.standard_normal(shape) + 1j * self._rng.standard_normal(shape)
+            ) / np.sqrt(2.0)
+            part = np.sqrt(component.fraction) * _colour_bins(factor, nearest, white)
+            if component.phase_direction is not None:
+                delays_s = positions @ component.phase_direction / self.sound_speed_mps
+                part *= np.exp(2j * np.pi * delays_s[:, np.newaxis] * band_frequencies)
+            coloured += part
         psd = np.interp(band_frequencies, self._psd_frequencies_hz, self._psd)
         scale = self.amplitude_upa * np.sqrt(n * fs * psd)  # E|X_k|^2 = N fs S
-        spectrum[:, bins] = _colour_bins(factors, nearest, white) * scale
+        spectrum[:, bins] = coloured * scale
         return np.fft.ifft(spectrum, axis=1)
 
     def generate_blocks(

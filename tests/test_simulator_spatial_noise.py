@@ -26,10 +26,14 @@ def bp():
     from bluepebble import signal, simulator
     from bluepebble.models.environment import Constant
     from bluepebble.models.propagation import SphericalAcousticPropagationModel
+    from bluepebble.sigproc import DelayAndSumBeamformer, SteeringCalculator
 
     yield SimpleNamespace(
         signal=signal,
         simulator=simulator,
+        beamformer=DelayAndSumBeamformer,
+        steering=SteeringCalculator,
+        ssp=Constant(speed=SOUND_SPEED),
         propagation=SphericalAcousticPropagationModel(
             ssp=Constant(speed=SOUND_SPEED), attenuation_factor=0.0
         ),
@@ -143,6 +147,47 @@ def test_noise_has_its_level_and_follows_the_array(bp, name) -> None:
     for snapshot, spacing in ((snapshots[0], 0.75), (snapshots[-1], 5.25)):
         expected = np.sinc(2.0 * 200.0 * spacing / SOUND_SPEED)
         assert _coherence(snapshot, 180.0, 220.0) == pytest.approx(expected, abs=0.2)
+
+
+class _TurningArray(_LineArray):
+    """A 24-sensor line along +x that lies along +y in the second half of the run."""
+
+    num_sensors = 24
+
+    def get_platform_state_at(self, timestamp):
+        """Return the line at its heading for this time."""
+        along = -0.9 * np.arange(self.num_sensors)
+        turned = (timestamp - START).total_seconds() >= STEP_S * NUM_STEPS / 2
+        x, y = (0.0 * along, along) if turned else (along, 0.0 * along)
+        positions = np.stack([x, y, np.full(self.num_sensors, -30.0)])
+        return SimpleNamespace(
+            array=SimpleNamespace(
+                num_sensors=self.num_sensors,
+                state_vector=positions,
+                ref_state_vector=positions[:, [0]],
+            )
+        )
+
+
+@pytest.mark.parametrize("name", ["discrete", "channel_filter"])
+def test_lobe_stays_at_its_world_bearing_as_the_array_turns(bp, name) -> None:
+    """The beamformed peak is at the lobe's azimuth before and after a 90 degree turn."""
+    azimuth = np.deg2rad(40.0)
+    lobe = bp.signal.NoiseLobe(azimuth_rad=azimuth, half_power_width_rad=np.deg2rad(5.0))
+    field = bp.signal.DirectionalNoiseField(lobes=[lobe], isotropic_fraction=0.2)
+    simulator = _simulator(bp, name, _TurningArray(None), _noise(bp, field=field))
+    # 40 degrees is in this quadrant, and neither heading's mirror image of it is.
+    simulator.steering_calculator = bp.steering(
+        ssp=bp.ssp, steering_sector_rad=(0.0, np.pi / 2), num_beams=91, frame="world"
+    )
+    simulator.beamformer = bp.beamformer(sampling_rate_hz=FS, domain="frequency")
+    peaks = []
+    for _, data in simulator.sensor_data_gen():
+        (item,) = data
+        power = np.mean(np.abs(item.beamformed_data) ** 2, axis=1)
+        peaks.append(np.rad2deg(item.steering_bearings_rad[np.argmax(power)]))
+    assert len(peaks) == NUM_STEPS
+    np.testing.assert_allclose([peaks[0], peaks[-1]], 40.0, atol=1.5)
 
 
 def test_run_shorter_than_a_snapshot_still_has_noise(bp) -> None:

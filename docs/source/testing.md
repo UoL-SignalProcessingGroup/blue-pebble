@@ -37,6 +37,9 @@ pytest --collect-only -q
 - isotropic noise: spherical and cylindrical coherence against integration over directions,
   the generated noise's level and coherence at passband and baseband, no negative-frequency
   power, and coherence factors reused until the array changes shape
+- directional noise: lobe coherence against integration over directions, the plane-wave and
+  isotropic limits, level independent of direction, and the frequency table's error on a long
+  array
 - anthropogenic source synthesis from each source's metadata
 - the ship sources as one-sided waveforms: no negative-frequency power for even and odd
   lengths, complex RMS at the stated tonal, noise and recording levels, the tonal's power
@@ -188,6 +191,7 @@ pytest --collect-only -q
 - isotropic noise at its stated level and coherence through the discrete, STFT,
   fractional-delay, active and channel-filter simulators, following an array that changes shape,
   with steady power where noise blocks are joined
+- a noise lobe beamformed at its world bearing before and after the array turns
 
 `tests/test_simulator_biological.py`
 

@@ -32,7 +32,7 @@ Start with the [Getting Started tutorial](https://blue-pebble.readthedocs.io/en/
 - Bow, flank and single-sensor arrays mounted on a platform, and sonobuoys
 - Acoustic propagation, from analytical spreading laws to ray tracing with [rtrs](https://pypi.org/project/rtrs/) or Bellhop
 - Environments built from analytical profiles or measured bathymetry and sound-speed data
-- Source and noise synthesis, including biological, anthropogenic and ownship noise
+- Source and noise synthesis, including biological, anthropogenic and ownship noise, and isotropic or directional ambient noise
 - Delay-and-sum and MVDR (Minimum Variance Distortionless Response) beamforming
 - Active sonar: CW and LFM pulses, target scattering, monostatic and bistatic echoes, and matched filtering
 - CFAR (Constant False Alarm Rate) detection, calibrated from noise or with a fixed threshold
